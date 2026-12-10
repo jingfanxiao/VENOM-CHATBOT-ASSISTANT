@@ -1,0 +1,44 @@
+"""Application configuration loaded from environment variables."""
+
+from functools import lru_cache
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Centralized settings for the Venom AI Assistant."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # Mistral API configuration
+    mistral_api_key: str = ""
+    mistral_model_fast: str = "mistral-small-latest"
+    mistral_model_main: str = "mistral-medium-latest"
+    mistral_embed_model: str = "mistral-embed"
+
+    # Reranker configuration ("local" | "none")
+    reranker_provider: str = "local"
+    reranker_model: str = "BAAI/bge-reranker-v2-m3"
+
+    # PostgreSQL + pgvector connection string
+    database_url: str = (
+        "postgresql+psycopg://venom:venom_pass@localhost:5432/venom_assistant"
+    )
+
+    # Langfuse observability configuration
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    langfuse_host: str = "http://localhost:3000"
+
+    # Deterministic business rule thresholds
+    access_threshold_warn_days: int = 15
+    access_threshold_block_days: int = 60
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return a cached instance of application settings."""
+    return Settings()

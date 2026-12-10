@@ -1,0 +1,22 @@
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Internal knowledge base and evaluation datasets (strictly excluded from Git)
+data/
+eval/*.csv
+eval/*.json
+!eval/.gitkeep
+
+# Python & IDE artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+.vscode/
+.idea/
