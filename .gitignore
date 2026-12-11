@@ -24,3 +24,4 @@ venv/
 # Build metadata and local evaluation outputs
 *.egg-info/
 eval/reports/
+eval/.cache/

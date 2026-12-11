@@ -1,0 +1,25 @@
+# Smoke set for fast iteration (~2 min). Run the full set before merging a change.
+# Critical cases (critique=oui, P2 scope)
+COL01
+COL02
+COL03
+COL04
+COL05
+MT01
+MT03
+STA01
+# Currently OK: guard against regressions
+FAQ07
+FAQ16
+FAQ55
+# Judge too strict (extra details are in the sources)
+FAQ01
+FAQ03
+FAQ05
+# Real errors or inventions
+FAQ08   # escalation step contradicts the reference
+FAQ17   # no supporting passage, invented procedure
+FAQ46   # invented "cancel in Partner Co"
+FAQ49   # 15th day instead of 21st
+FAQ50   # ENEDIS instead of ENGIE
+STA02   # invented status explanation

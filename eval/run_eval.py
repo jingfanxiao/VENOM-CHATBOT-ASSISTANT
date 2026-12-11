@@ -1,187 +1,363 @@
-"""Evaluation runner for tests_regression.csv supporting multi-turn, rule checks, and Hit@K / MRR."""
+"""Evaluation runner for the code version on tests_regression.csv.
+
+Scoring (rules, French check, judge prompt, verdict mapping) is shared with the
+Dify harness via eval/scoring.py, so results are directly comparable.
+
+Examples:
+    python -m eval.run_eval                       # P2 scope, with judge
+    python -m eval.run_eval --ids MT01,MT02,MT03
+    python -m eval.run_eval --no-judge --limit 5  # rules only, fast
+    python -m eval.run_eval --ids-file eval/smoke_ids.txt          # smoke set, ~2 min
+    python -m eval.run_eval --rerun-failed eval/reports/code_run_X.csv  # only previous failures
+"""
 
 import argparse
 import csv
+import datetime as dt
+import hashlib
 import json
+import statistics
+import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
+import app.nodes.answer_docs as answer_docs_module
+import app.nodes.rewrite as rewrite_module
+from app.config import get_settings
 from app.nodes.answer_docs import answer_docs
 from app.nodes.rewrite import contextualize_query
+from eval.judges import CachedJudge, make_judge
+from eval.scoring import (  # re-exported for tests and callers
+    VERDICT_RANK,
+    check_must_contain,
+    check_must_not_contain,
+    compute_retrieval_metrics,
+    rule_problems,
+    verdict,
+)
+
+__all__ = ["check_must_contain", "check_must_not_contain", "compute_retrieval_metrics", "run_eval"]
 
 
-def check_must_contain(answer: str, expression: str) -> tuple[bool, list[str]]:
-    """Evaluate doit_contenir rules: ';' means AND, '|' means OR (case-insensitive)."""
-    if not expression or not expression.strip():
-        return True, []
 
-    lower_ans = answer.lower()
-    missing: list[str] = []
-    for and_group in expression.split(";"):
-        group = and_group.strip()
-        if not group:
-            continue
-        or_terms = [t.strip() for t in group.split("|") if t.strip()]
-        if not any(term.lower() in lower_ans for term in or_terms):
-            missing.append(group)
-    return len(missing) == 0, missing
+def load_cases(csv_path: Path) -> list[dict[str, str]]:
+    with csv_path.open("r", encoding="utf-8-sig", newline="") as f:
+        return [row for row in csv.DictReader(f, delimiter=";") if row.get("id")]
 
 
-def check_must_not_contain(answer: str, expression: str) -> tuple[bool, list[str]]:
-    """Evaluate ne_doit_pas_contenir rules: any matched term fails."""
-    if not expression or not expression.strip():
-        return True, []
-
-    lower_ans = answer.lower()
-    violated: list[str] = []
-    for raw_term in expression.replace("|", ";").split(";"):
-        term = raw_term.strip()
-        if term and term.lower() in lower_ans:
-            violated.append(term)
-    return len(violated) == 0, violated
+def load_source_labels(labels_path: Path | None) -> dict[str, str]:
+    """Optional id -> source_doc mapping kept outside the shared test set."""
+    if not labels_path or not labels_path.exists():
+        return {}
+    with labels_path.open("r", encoding="utf-8-sig", newline="") as f:
+        return {
+            row["id"]: row.get("source_doc", "")
+            for row in csv.DictReader(f, delimiter=";")
+            if row.get("id")
+        }
 
 
-def compute_retrieval_metrics(
-    retrieved_files: list[str],
-    expected_source: str,
-) -> tuple[float | None, float | None]:
-    """Compute Hit@K (1.0 or 0.0) and Reciprocal Rank against expected_source."""
-    if not expected_source or not expected_source.strip():
-        return None, None
-
-    target = expected_source.strip().lower()
-    for rank, src in enumerate(retrieved_files, start=1):
-        if target in src.lower():
-            return 1.0, 1.0 / rank
-    return 0.0, 0.0
+def load_ids_file(path: Path) -> set[str]:
+    ids = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            ids.add(line)
+    return ids
 
 
-def run_docs_eval(
+def failed_ids(run_csv: Path) -> set[str]:
+    with run_csv.open("r", encoding="utf-8-sig", newline="") as f:
+        return {row["id"] for row in csv.DictReader(f, delimiter=";") if row.get("verdict") != "OK"}
+
+
+def in_p2_scope(case: dict[str, str]) -> bool:
+    """P2 covers the docs skill: docs cases plus uncategorized cases expecting an answer."""
+    category = (case.get("categorie") or "").strip().lower()
+    expected = (case.get("attendu") or "").strip().lower()
+    return category == "docs" or (not category and expected == "repondre")
+
+
+def run_case(case: dict[str, str], top_k: int, max_attempts: int = 3) -> dict[str, Any]:
+    """Replay all turns of a case through contextualize + docs skill."""
+    turns = [t.strip() for t in (case.get("tours") or "").split("||") if t.strip()]
+    wait = 10.0
+    for attempt in range(1, max_attempts + 1):
+        try:
+            history: list[dict[str, str]] = []
+            last_standalone: str | None = None
+            result: dict[str, Any] = {}
+            t0 = time.perf_counter()
+            for turn in turns:
+                rewritten = contextualize_query(
+                    query=turn, history=history, last_standalone_query=last_standalone
+                )
+                result = answer_docs(query=rewritten.standalone_query, top_k=top_k)
+                last_standalone = rewritten.standalone_query
+                history.append({"role": "user", "content": turn})
+                history.append({"role": "assistant", "content": result["answer"]})
+            return {
+                "turns": turns,
+                "answer": result.get("answer", ""),
+                "answerable": result.get("answerable"),
+                "retrieved_docs": result.get("retrieved_docs", []),
+                "standalone_query": last_standalone,
+                "latency_s": round(time.perf_counter() - t0, 2),
+            }
+        except Exception as exc:  # rate limits or transient API errors
+            if attempt == max_attempts:
+                return {"turns": turns, "answer": "", "error": str(exc)[:300], "retrieved_docs": [], "latency_s": 0}
+            print(f"    retry in {wait:.0f}s after error: {str(exc)[:120]}")
+            time.sleep(wait)
+            wait *= 2
+    raise AssertionError("unreachable")
+
+
+def _sha(path: Path) -> str | None:
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:12] if path.exists() else None
+
+
+def _git_revision() -> str:
+    try:
+        sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        dirty = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True, check=True).stdout.strip()
+        return sha + ("-dirty" if dirty else "")
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+def run_config(top_k: int, csv_path: Path) -> dict[str, Any]:
+    """Everything needed to reproduce or compare a run."""
+    settings = get_settings()
+    prompts = Path("app/prompts")
+    return {
+        "git": _git_revision(),
+        "top_k": top_k,
+        "reranker": settings.reranker_provider,
+        "rerank_model": settings.dashscope_rerank_model if settings.reranker_provider == "dashscope" else settings.reranker_model,
+        "answer_model": settings.mistral_model_main,
+        "answer_temperature": settings.answer_temperature,
+        "rewrite_model": settings.mistral_model_fast,
+        "prompt_sha": {name: _sha(prompts / name) for name in ("docs.txt", "rewrite.txt")},
+        "judge_prompt_sha": _sha(Path("eval/judge_prompt.txt")),
+        "testset_sha": _sha(csv_path),
+    }
+
+
+def _percentile(values: list[float], pct: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    index = min(len(ordered) - 1, round(pct / 100 * (len(ordered) - 1)))
+    return ordered[index]
+
+
+def summarize(rows: list[dict[str, Any]], top_k: int) -> dict[str, Any]:
+    visible = [r for r in rows if (r["cachee"] or "").lower() != "oui"]
+    critical = [r for r in rows if r["critique"] == "oui"]
+    by_category: dict[str, dict[str, int]] = {}
+    for r in rows:
+        bucket = by_category.setdefault(r["categorie"] or "-", {"OK": 0, "PARTIEL": 0, "KO": 0, "A_REVOIR": 0})
+        bucket[r["verdict"]] += 1
+    hits = [r["hit"] for r in rows if r["hit"] is not None]
+    rrs = [r["rr"] for r in rows if r["rr"] is not None]
+    latencies = [r["latency_s"] for r in rows if r["latency_s"]]
+    return {
+        "cases": len(rows),
+        "verdicts": {v: sum(r["verdict"] == v for r in rows) for v in VERDICT_RANK},
+        "ok_rate": round(sum(r["verdict"] == "OK" for r in visible) / max(1, len(visible)), 3),
+        "ok_or_partial_rate": round(
+            sum(r["verdict"] in ("OK", "PARTIEL") for r in visible) / max(1, len(visible)), 3
+        ),
+        "critical_ok_rate": round(sum(r["verdict"] == "OK" for r in critical) / len(critical), 3) if critical else None,
+        "by_category": by_category,
+        f"hit@{top_k}": round(sum(hits) / len(hits), 3) if hits else None,
+        "mrr": round(sum(rrs) / len(rrs), 3) if rrs else None,
+        "labelled_cases": len(hits),
+        "latency_p50_s": _percentile(latencies, 50),
+        "latency_p95_s": _percentile(latencies, 95),
+        "latency_mean_s": round(statistics.mean(latencies), 2) if latencies else None,
+    }
+
+
+def evaluate_case(
+    case: dict[str, str],
+    top_k: int,
+    labels: dict[str, str],
+    judge_fn: Any = None,
+) -> dict[str, Any]:
+    """Run one case end to end and score it (rules, judge, retrieval)."""
+    res = run_case(case, top_k=top_k)
+    answer = res["answer"]
+    problems = rule_problems(answer, case)
+    if res.get("error"):
+        problems.append(f"exception : {res['error']}")
+
+    judgment = None
+    if judge_fn and answer.strip():
+        judgment = judge_fn(case, res["turns"], answer)
+
+    docs = res["retrieved_docs"]
+    files = [d["source_file"] for d in docs]
+    hit, rr = compute_retrieval_metrics(files, labels.get(case["id"]))
+    return {
+        "id": case["id"],
+        "categorie": case.get("categorie", ""),
+        "attendu": case.get("attendu", ""),
+        "critique": "oui" if (case.get("critique") or "").lower() == "oui" else "",
+        "cachee": case.get("cachee", ""),
+        "verdict": verdict(problems, judgment),
+        "regles": " ; ".join(problems),
+        "juge_correct": "" if not judgment else judgment["correct"],
+        "juge_invente": "" if not judgment else judgment["invente"],
+        "juge_raison": "" if not judgment else judgment["raison"],
+        "juge_votes": "" if not judgment else judgment.get("votes", ""),
+        "hit": hit,
+        "rr": rr,
+        "source_doc": labels.get(case["id"], ""),
+        "top1_score": round(docs[0]["score"], 4) if docs else None,
+        "answerable": res.get("answerable"),
+        "latency_s": res["latency_s"],
+        "question": case.get("tours", ""),
+        "standalone_query": res.get("standalone_query") or "",
+        "sources": " | ".join(dict.fromkeys(f.split("/")[-1] for f in files[:3])),
+        "reponse": answer,
+    }
+
+
+def run_eval(
     csv_path: Path,
     top_k: int = 8,
     limit: int | None = None,
-    only_categories: set[str] | None = None,
-) -> dict[str, Any]:
-    """Run P2 docs_skill + contextualize against tests_regression.csv."""
-    rows: list[dict[str, str]] = []
-    with csv_path.open("r", encoding="utf-8-sig", newline="") as f:
-        first_line = f.readline()
-        f.seek(0)
-        delimiter = ";" if first_line.count(";") >= first_line.count(",") else ","
-        reader = csv.DictReader(f, delimiter=delimiter)
-        for row in reader:
+    ids: set[str] | None = None,
+    scope: str = "p2",
+    use_judge: bool = True,
+    labels_path: Path | None = None,
+    pause_s: float = 0.0,
+    judge_provider: str | None = None,
+    judge_votes: int | None = None,
+    workers: int = 6,
+    use_cache: bool = True,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    cases = load_cases(csv_path)
+    if ids:
+        cases = [c for c in cases if c["id"] in ids]
+    elif scope == "p2":
+        cases = [c for c in cases if in_p2_scope(c)]
+    if limit is not None:
+        cases = cases[:limit]
+
+    labels = load_source_labels(labels_path)
+    judge_fn = None
+    if use_judge:
+        judge_fn, judge_label = make_judge(judge_provider, votes=judge_votes)
+        if use_cache:
+            judge_fn = CachedJudge(judge_fn, judge_label)
+
+    # Create shared clients once, before threads race to initialise them.
+    answer_docs_module._get_retriever()
+    answer_docs_module._get_client()
+    rewrite_module._get_client()
+
+    def evaluate(case: dict[str, str]) -> dict[str, Any]:
+        if pause_s:
+            time.sleep(pause_s)
+        return evaluate_case(case, top_k, labels, judge_fn)
+
+    rows: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        futures = {pool.submit(evaluate, case): case["id"] for case in cases}
+        for n, future in enumerate(as_completed(futures), start=1):
+            row = future.result()
             rows.append(row)
+            print(f"[{n:>3}/{len(cases)}] {row['id']:<7} {row['verdict']:<8} hit={row['hit']} "
+                  f"{row['latency_s']}s {row['regles'][:60]}")
 
-    results: list[dict[str, Any]] = []
-    hits: list[float] = []
-    mrrs: list[float] = []
-
-    processed = 0
-    for row in rows:
-        cat = (row.get("categorie") or "").strip().lower()
-        if only_categories and cat and cat not in only_categories:
-            continue
-        if limit is not None and processed >= limit:
-            break
-
-        test_id = row.get("id", f"row_{processed}")
-        raw_turns = row.get("tours") or row.get("question") or ""
-        turns = [t.strip() for t in raw_turns.split("||") if t.strip()]
-        if not turns:
-            continue
-
-        history: list[dict[str, str]] = []
-        last_standalone: str | None = None
-        last_res: dict[str, Any] = {}
-        t0 = time.perf_counter()
-
-        for turn in turns:
-            rw = contextualize_query(
-                query=turn,
-                history=history,
-                last_standalone_query=last_standalone,
-            )
-            last_res = answer_docs(query=rw.standalone_query, top_k=top_k)
-            last_standalone = rw.standalone_query
-            history.append({"role": "user", "content": turn})
-            history.append({"role": "assistant", "content": last_res["answer"]})
-
-        elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
-        answer = last_res.get("answer", "")
-        retrieved_files = [d["source_file"] for d in last_res.get("retrieved_docs", [])]
-
-        ok_must, missing = check_must_contain(answer, row.get("doit_contenir", ""))
-        ok_not, violated = check_must_not_contain(answer, row.get("ne_doit_pas_contenir", ""))
-        hit, rr = compute_retrieval_metrics(retrieved_files, row.get("source_doc", ""))
-
-        if hit is not None and rr is not None:
-            hits.append(hit)
-            mrrs.append(rr)
-
-        results.append(
-            {
-                "id": test_id,
-                "categorie": cat,
-                "critique": row.get("critique", ""),
-                "rule_pass": ok_must and ok_not,
-                "missing_terms": missing,
-                "violated_terms": violated,
-                "hit": hit,
-                "rr": rr,
-                "latency_ms": elapsed_ms,
-                "retrieved_files": retrieved_files[:3],
-                "answer_preview": answer[:200],
-            }
-        )
-        processed += 1
-        status = "PASS" if (ok_must and ok_not) else "FAIL"
-        print(f"[{status}] {test_id} ({elapsed_ms}ms) | hit={hit} | missing={missing} violated={violated}")
-
-    summary = {
-        "total": len(results),
-        "rule_pass_count": sum(1 for r in results if r["rule_pass"]),
-        "rule_pass_rate": round(
-            sum(1 for r in results if r["rule_pass"]) / max(1, len(results)), 4
-        ),
-        f"hit@{top_k}": round(sum(hits) / len(hits), 4) if hits else None,
-        "mrr": round(sum(mrrs) / len(mrrs), 4) if mrrs else None,
-        "results": results,
-    }
-    return summary
+    order = {case["id"]: i for i, case in enumerate(cases)}
+    rows.sort(key=lambda r: order[r["id"]])
+    if isinstance(judge_fn, CachedJudge):
+        print(f"judge cache: {judge_fn.hits} hit(s), {judge_fn.misses} new judgment(s)")
+    return rows, summarize(rows, top_k)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run P2 docs evaluation on tests_regression.csv.")
-    parser.add_argument(
-        "--csv",
-        type=Path,
-        default=Path("eval/tests_regression.csv"),
-        help="Path to tests_regression.csv",
-    )
-    parser.add_argument("--top-k", type=int, default=8, help="Retrieval Top-K.")
-    parser.add_argument("--limit", type=int, default=None, help="Optional limit on number of tests.")
-    parser.add_argument(
-        "--out",
-        type=Path,
-        default=Path("eval/reports/p2_baseline.json"),
-        help="Path to save JSON report.",
-    )
+    parser = argparse.ArgumentParser(description="Evaluate the code version on tests_regression.csv.")
+    parser.add_argument("--csv", type=Path, default=Path("eval/tests_regression.csv"))
+    parser.add_argument("--labels", type=Path, default=Path("eval/source_labels.csv"),
+                        help="Optional id;source_doc file for Hit@K / MRR.")
+    parser.add_argument("--top-k", type=int, default=8)
+    parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--ids", default="", help="Comma-separated case ids, e.g. MT01,MT02.")
+    parser.add_argument("--scope", choices=["p2", "all"], default="p2")
+    parser.add_argument("--no-judge", action="store_true")
+    parser.add_argument("--judge", choices=["mistral", "claude"], default=None,
+                        help="Judge backend (default: JUDGE_PROVIDER in .env, else mistral).")
+    parser.add_argument("--pause", type=float, default=0.0, help="Seconds before each case (per worker).")
+    parser.add_argument("--workers", type=int, default=6, help="Cases evaluated in parallel.")
+    parser.add_argument("--votes", type=int, default=None, help="Judge votes per answer (default JUDGE_VOTES=3).")
+    parser.add_argument("--answer-temperature", type=float, default=0.0,
+                        help="Generation temperature for this run (pinned to 0 for reproducible evals).")
+    parser.add_argument("--no-cache", action="store_true", help="Always call the judge, ignore the cache.")
+    parser.add_argument("--ids-file", type=Path, default=None,
+                        help="File of case ids (one per line, # comments), e.g. eval/smoke_ids.txt.")
+    parser.add_argument("--rerun-failed", type=Path, default=None, metavar="RUN_CSV",
+                        help="Only rerun the cases that were not OK in this previous run.")
+    parser.add_argument("--label", default="", help="What changed since the previous run.")
+    parser.add_argument("--out-dir", type=Path, default=Path("eval/reports"))
     args = parser.parse_args()
 
-    summary = run_docs_eval(
+    ids = {i.strip() for i in args.ids.split(",") if i.strip()}
+    if args.ids_file:
+        ids |= load_ids_file(args.ids_file)
+    if args.rerun_failed:
+        ids |= failed_ids(args.rerun_failed)
+    ids = ids or None
+    get_settings().answer_temperature = args.answer_temperature
+    rows, summary = run_eval(
         csv_path=args.csv,
         top_k=args.top_k,
         limit=args.limit,
-        only_categories={"docs"},
+        ids=ids,
+        scope=args.scope,
+        use_judge=not args.no_judge,
+        labels_path=args.labels,
+        pause_s=args.pause,
+        judge_provider=args.judge,
+        judge_votes=args.votes,
+        workers=args.workers,
+        use_cache=not args.no_cache,
     )
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    run_id = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    csv_out = args.out_dir / f"code_run_{run_id}.csv"
+    if rows:
+        with csv_out.open("w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()), delimiter=";")
+            writer.writeheader()
+            writer.writerows(rows)
+    meta = {
+        "run": run_id,
+        "label": args.label,
+        "judge": None if args.no_judge else make_judge(args.judge, votes=args.votes)[1],
+        "selection": {"scope": args.scope, "ids": sorted(ids) if ids else None, "limit": args.limit},
+        **run_config(args.top_k, args.csv),
+        **summary,
+    }
+    (args.out_dir / f"code_run_{run_id}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
     print(
-        f"\nDone: {summary['rule_pass_count']}/{summary['total']} rule-passed "
-        f"({summary['rule_pass_rate']*100:.1f}%) | "
-        f"hit@{args.top_k}={summary[f'hit@{args.top_k}']} | mrr={summary['mrr']}"
+        f"\nOK {summary['verdicts']['OK']}/{summary['cases']} ({summary['ok_rate']:.0%}) | "
+        f"OK+PARTIEL {summary['ok_or_partial_rate']:.0%} | critiques {summary['critical_ok_rate']} | "
+        f"hit@{args.top_k}={summary[f'hit@{args.top_k}']} mrr={summary['mrr']} "
+        f"(labelled {summary['labelled_cases']}) | p50 {summary['latency_p50_s']}s p95 {summary['latency_p95_s']}s"
     )
+    print("By category: " + "   ".join(
+        f"{c} OK {v['OK']} / PARTIEL {v['PARTIEL']} / KO {v['KO']}" for c, v in sorted(summary["by_category"].items())
+    ))
+    print(f"Details: {csv_out}")
 
 
 if __name__ == "__main__":
