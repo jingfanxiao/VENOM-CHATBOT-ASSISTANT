@@ -7,6 +7,7 @@ from typing import Any
 from mistralai.client import Mistral
 
 from app.config import get_settings
+from app.llm import message_text
 from app.rag.rerank import RetrievedDocument
 from app.rag.retrieve import HybridRetriever
 
@@ -35,7 +36,7 @@ def _get_client() -> Mistral:
 
 
 def _get_medium_model() -> str:
-    return os.getenv("MISTRAL_MEDIUM_MODEL", "mistral-medium-latest")
+    return get_settings().mistral_model_main
 
 
 def _is_answerable(docs: list[RetrievedDocument], min_rerank_score: float | None = None) -> bool:
@@ -100,9 +101,9 @@ def answer_docs(
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
-        temperature=0.1,
+        temperature=get_settings().answer_temperature,
     )
-    answer = (response.choices[0].message.content or "").strip()
+    answer = message_text(response.choices[0].message).strip()
 
     return {
         "answer": answer,

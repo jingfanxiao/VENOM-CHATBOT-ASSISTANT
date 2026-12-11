@@ -1,6 +1,7 @@
 """Application configuration loaded from environment variables."""
 
 from functools import lru_cache
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -18,6 +19,13 @@ class Settings(BaseSettings):
     mistral_model_fast: str = "mistral-small-latest"
     mistral_model_main: str = "mistral-medium-latest"
     mistral_embed_model: str = "mistral-embed"
+    answer_temperature: float = 0.1  # docs skill generation; set 0 for reproducible evals
+    # Evaluation judge: "mistral" (same as the Dify regression harness) or "claude"
+    judge_provider: str = "mistral"
+    judge_model: str = "mistral-large-latest"
+    judge_votes: int = 3  # majority of N judgments per answer (judge noise)
+    claude_judge_model: str = "claude-opus-5-5"
+    claude_judge_effort: str = "medium"
 
     # Reranker configuration ("dashscope" | "local" | "none")
     reranker_provider: str = "local"

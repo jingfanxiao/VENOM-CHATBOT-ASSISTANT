@@ -1,7 +1,6 @@
 """Contextualization node: rewrites follow-up queries into standalone questions."""
 
 import json
-import os
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +8,7 @@ from mistralai.client import Mistral
 from pydantic import BaseModel, Field
 
 from app.config import get_settings
+from app.llm import message_text
 
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "rewrite.txt"
 _mistral_client: Mistral | None = None
@@ -29,7 +29,7 @@ def _get_client() -> Mistral:
 
 
 def _get_small_model() -> str:
-    return os.getenv("MISTRAL_SMALL_MODEL", "mistral-small-latest")
+    return get_settings().mistral_model_fast
 
 
 def contextualize_query(
@@ -69,7 +69,7 @@ def contextualize_query(
         temperature=0.0,
         response_format={"type": "json_object"},
     )
-    raw = (response.choices[0].message.content or "").strip()
+    raw = message_text(response.choices[0].message).strip()
 
     try:
         parsed = json.loads(raw)

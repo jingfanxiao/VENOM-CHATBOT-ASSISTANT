@@ -1,7 +1,7 @@
 """Pluggable reranking module: no-op (RRF only), local CrossEncoder, or hosted DashScope."""
 
-from dataclasses import dataclass, field
 import logging
+from dataclasses import dataclass, field
 from typing import Protocol
 
 logger = logging.getLogger(__name__)
