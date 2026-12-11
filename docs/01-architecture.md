@@ -147,13 +147,24 @@ Dify 版仍在迭代，代码版不逐节点照搬，而是和 Dify 版追同一
 - 角色过滤：salesman 只看自己（`perimetre` 强制为 `moi`）；manager 看团队；call 访问 `/ventes` 返回 403。
 - 只读：只有 GET 路由；不返回终端客户姓名、电话、地址、PDL。
 - 错误：400 / 401 / 403 / 429 / 500，可通过开关模拟延迟和故障，用于测试助手的降级回复。
+- 开发专用：`POST /dev/token`（见下文"测试用 token"），仅在 `ENV=dev` 时注册。
 
 **数据模型（简化版）**：`users`（id、姓名、role、team_id、identifiant_okta、email_accreditation、date_quiz）、`teams`（id、manager_id）、`sales`（id、salesman_id、signed_at、offre、options、statut、statut_sbb、motif_annulation）。
 
 **数据生成**：
-- **固定数据（手写 fixture）**：测试题依赖的用户和销售必须精确，例如 `test_actif` 在 2026 年 11 月正好 2 笔（1 笔 Elec + AF 已验证、1 笔 Dual 因 14 天撤销被取消）、`test_suspendu` 最近一次销售超过 15 天、`test_desaccredite` 超过 60 天、Sophie Bernard 团队 11 月 3 笔已验证、Agent Call 为 call 角色。
-- **背景数据（Faker，`fr_FR`，固定 seed）**：其余数十名销售、数月的销售记录，让统计和过滤有真实感，也能测出 200 条上限和 `tronque`。
-- `scripts/seed.py` 一键重建；对比报告注明 seed 与 fixture 版本。
+- **固定数据（手写 fixture，必需）**：测试题依赖的用户和销售必须精确，约 6 个用户、10 来条销售，一个文件即可（基本就是 Dify 模拟节点中现有的假数据）。例如 `test_actif` 在 2026 年 11 月正好 2 笔（1 笔 Elec + AF 已验证、1 笔 Dual 因 14 天撤销被取消）、`test_suspendu` 最近一次销售超过 15 天、`test_desaccredite` 超过 60 天、Sophie Bernard 团队 11 月 3 笔已验证、Agent Call 为 call 角色。
+- **背景数据（Faker，`fr_FR`，固定 seed，可选）**：其余数十名销售、数月的销售记录，让统计和过滤有真实感，也能测出 200 条上限和 `tronque`。只有固定数据时测试集也能全部跑通，可以后加。
+- **规则一：Faker 用户不进测试用的团队**。Faker 生成的销售全部放在独立的团队，否则会改变 DAT02 等题依赖的团队统计。
+- **规则二：资质相关日期用相对日期**。`test_suspendu`、`test_desaccredite` 的最后销售日期写成"生成当天往前 20 天 / 70 天"，否则随着时间推移会跨过 15 / 60 天阈值，ACC 题失效。题目中写明具体月份的销售（如 2026 年 11 月）照写绝对日期。
+- `scripts/seed.py` 一键重建；**每次跑评测前重新生成**；对比报告注明 seed 与 fixture 版本。
+- `seed.py` 生成后自检：逐条核对测试题依赖的数字（如 `test_actif` 11 月 2 笔、Sophie Bernard 团队 3 笔已验证），不符则报错退出。
+
+**测试用 token**：模拟 CRM 提供仅开发环境可用的 `POST /dev/token?user=<login>`，签发对应用户的 15 分钟 JWT。`regression.py` 每道题前按测试集的 `user_name` 取 token，放进请求的 `user_token`，Dify 版和代码版用同一种方式。
+
+**Dify 侧接法**：
+- HTTP 请求节点中的接口基础地址和 `X-Chatbot-Key` 用 Dify 环境变量引用，不写死在节点里。
+- **分成两个 Dify 应用**：公司应用指向 Symfony 接口，正常测试和上线；用"复制应用"另建一个对比用副本，指向模拟 CRM。两者互不影响，避免公司应用误连到个人服务。
+- 因为模拟 CRM 严格按接口契约实现，两个应用除了这两个环境变量外完全相同。
 
 **Dify 访问方式**：Dify Cloud 访问不到本机 `localhost`，二选一：用 cloudflared / ngrok 临时暴露 HTTPS 地址，或用 Docker 在本地自建 Dify。
 
