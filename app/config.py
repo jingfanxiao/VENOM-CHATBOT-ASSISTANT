@@ -19,9 +19,16 @@ class Settings(BaseSettings):
     mistral_model_main: str = "mistral-medium-latest"
     mistral_embed_model: str = "mistral-embed"
 
-    # Reranker configuration ("local" | "none")
+    # Reranker configuration ("dashscope" | "local" | "none")
     reranker_provider: str = "local"
     reranker_model: str = "BAAI/bge-reranker-v2-m3"
+
+    # Hosted reranker (Alibaba Cloud Model Studio / DashScope), same model as the Dify version
+    dashscope_api_key: str = ""
+    dashscope_rerank_model: str = "qwen3-rerank"
+    dashscope_rerank_url: str = (
+        "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank"
+    )
 
     # PostgreSQL + pgvector connection string
     database_url: str = (

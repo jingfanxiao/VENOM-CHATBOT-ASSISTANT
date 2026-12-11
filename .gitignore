@@ -20,3 +20,7 @@ venv/
 .DS_Store
 .vscode/
 .idea/
+
+# Build metadata and local evaluation outputs
+*.egg-info/
+eval/reports/

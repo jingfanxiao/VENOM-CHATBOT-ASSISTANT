@@ -1,0 +1,129 @@
+"""Docs skill node: hybrid retrieval, answerability check, and grounded French generation."""
+
+import os
+from pathlib import Path
+from typing import Any
+
+from mistralai.client import Mistral
+
+from app.config import get_settings
+from app.rag.rerank import RetrievedDocument
+from app.rag.retrieve import HybridRetriever
+
+PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "docs.txt"
+UNANSWERABLE_REPLY = (
+    "Je ne dispose pas de cette information dans la base de connaissances. "
+    "Je vous invite à contacter votre manager ou le back-office pour obtenir une réponse précise."
+)
+
+_retriever: HybridRetriever | None = None
+_mistral_client: Mistral | None = None
+
+
+def _get_retriever() -> HybridRetriever:
+    global _retriever
+    if _retriever is None:
+        _retriever = HybridRetriever()
+    return _retriever
+
+
+def _get_client() -> Mistral:
+    global _mistral_client
+    if _mistral_client is None:
+        _mistral_client = Mistral(api_key=get_settings().mistral_api_key)
+    return _mistral_client
+
+
+def _get_medium_model() -> str:
+    return os.getenv("MISTRAL_MEDIUM_MODEL", "mistral-medium-latest")
+
+
+def _is_answerable(docs: list[RetrievedDocument], min_rerank_score: float | None = None) -> bool:
+    """Check whether retrieved documents meet the answerability threshold.
+
+    Note: RRF scores are uncalibrated rank sums, so thresholding is only applied
+    when a calibrated reranker score (e.g., CrossEncoder) is present.
+    """
+    if not docs:
+        return False
+    if min_rerank_score is not None:
+        is_reranked = docs[0].metadata.get("rerank_provider") in {"local", "dashscope"}
+        if is_reranked and docs[0].score < min_rerank_score:
+            return False
+    return True
+
+
+def answer_docs(
+    query: str,
+    top_k: int = 8,
+    min_rerank_score: float | None = None,
+    retriever: HybridRetriever | None = None,
+    client: Mistral | None = None,
+) -> dict[str, Any]:
+    """Retrieve relevant parent chunks and generate a grounded French answer."""
+    active_retriever = retriever or _get_retriever()
+    docs = active_retriever.retrieve(query=query, top_k=top_k)
+
+    serialized_docs = [
+        {
+            "parent_id": d.parent_id,
+            "source_file": d.source_file,
+            "content": d.content,
+            "score": d.score,
+            "matched_sources": d.metadata.get("matched_sources", []),
+        }
+        for d in docs
+    ]
+
+    if not _is_answerable(docs, min_rerank_score=min_rerank_score):
+        return {
+            "answer": UNANSWERABLE_REPLY,
+            "retrieved_docs": serialized_docs,
+            "answerable": False,
+        }
+
+    context_blocks = [
+        f"[Document {idx} | Source: {d.source_file}]\n{d.content}"
+        for idx, d in enumerate(docs, start=1)
+    ]
+    context_text = "\n\n---\n\n".join(context_blocks)
+    system_prompt = PROMPT_PATH.read_text(encoding="utf-8")
+    user_prompt = (
+        f"Extraits de la base de connaissances :\n{context_text}\n\n"
+        f"Question du vendeur :\n{query}"
+    )
+
+    api_client = client or _get_client()
+    response = api_client.chat.complete(
+        model=_get_medium_model(),
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        temperature=0.1,
+    )
+    answer = (response.choices[0].message.content or "").strip()
+
+    return {
+        "answer": answer,
+        "retrieved_docs": serialized_docs,
+        "answerable": True,
+    }
+
+
+def answer_docs_node(state: dict[str, Any]) -> dict[str, Any]:
+    """LangGraph node wrapper for the docs skill."""
+    effective_query = state.get("standalone_query") or state["query"]
+    top_k = int(state.get("top_k", int(os.getenv("RETRIEVAL_TOP_K", "8"))))
+    res = answer_docs(query=effective_query, top_k=top_k)
+
+    updated_messages = state.get("messages", []) + [
+        {"role": "user", "content": state["query"]},
+        {"role": "assistant", "content": res["answer"]},
+    ]
+    return {
+        "answer": res["answer"],
+        "retrieved_docs": res["retrieved_docs"],
+        "last_standalone_query": effective_query,
+        "messages": updated_messages,
+    }

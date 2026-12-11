@@ -174,7 +174,7 @@ class HybridRetriever:
             )
         return docs
 
-    def retrieve(self, query: str, top_k: int = 5) -> list[RetrievedDocument]:
+    def retrieve(self, query: str, top_k: int = 8) -> list[RetrievedDocument]:
         """Run hybrid search (vector + French FTS), RRF fusion, parent hydration, and reranking."""
         if not query or not query.strip():
             return []
@@ -194,10 +194,10 @@ def main() -> None:
     """CLI entrypoint to interactively test hybrid retrieval."""
     parser = argparse.ArgumentParser(description="Test hybrid retrieval against pgvector + French FTS.")
     parser.add_argument("query", type=str, help="User query in French or English.")
-    parser.add_argument("--top-k", type=int, default=5, help="Number of parent documents to return.")
+    parser.add_argument("--top-k", type=int, default=8, help="Number of parent documents to return.")
     parser.add_argument(
         "--reranker",
-        choices=["none", "local"],
+        choices=["none", "local", "dashscope"],
         default="none",
         help="Reranker provider to use for this query.",
     )
