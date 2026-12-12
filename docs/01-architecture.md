@@ -1,5 +1,6 @@
 # Venom / ENGIE AI Assistant：代码版核心架构方案（v3.1）
 
+> **总方案见 [00-solution.md](00-solution.md)**，本文保留为细节参考；两者冲突时以总方案为准。
 > 版本：2026-12-12 · 取代 v1《独立代码复刻方案与系统架构》、v2 和 v3
 > 本文定位：代码版的**需求规格 + 架构设计 + 实施路线**。转人工扩展见 [02-hitl-extension.md](02-hitl-extension.md)，评测记录见 [03-eval-log.md](03-eval-log.md)。
 > v3.1 变更：重排改用 qwen3-rerank（与 Dify 一致）；Top-K 默认 8；来源改为结构化元数据；评测协议（3 票评委、温度 0、冒烟集 + 全量把关）；P2 进度。

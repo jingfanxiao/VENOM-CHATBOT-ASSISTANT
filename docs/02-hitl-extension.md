@@ -1,5 +1,6 @@
 # Venom / ENGIE AI Assistant：人机协同（HITL）扩展方案（v3）
 
+> **总方案见 [00-solution.md](00-solution.md)**，本文保留为细节参考；两者冲突时以总方案为准。
 > 版本：2026-12-11 · 取代 v1《最终完整版：人机协同（HITL）全闭环架构方案》和 v2
 > 前置条件：[01-architecture.md](01-architecture.md) 的 P0–P7 完成。阶段编号用 **E1–E3**。
 
@@ -69,7 +70,7 @@
 | :--- | :--- | :--- |
 | 用户明确要求找人（"parler à un humain"、"contacter le support"） | `route`（增加 `wants_human` 标志） | 结构化输出 |
 | 写操作请求（取消、修改、重新激活） | `policy_gate`（action 分支） | 照旧固定回复、不执行；可附带一句"是否把您的请求转给 BO？"，用户同意才建工单，工单只记录请求文字 |
-| 知识库无答案 | `docs_skill` 的可答性判定 | 重排分数低于校准阈值；**不用 RRF 分数**（未校准） |
+| 知识库无答案 | `docs_skill` 的可答性判定 | 重排分数下限 + LLM 结构化判断（**不用 RRF 分数**）；拒答并提议转 BO，用户确认才建单（见总方案第五节） |
 | 合规高风险（abus de faiblesse 投诉、désaccréditation 申诉、法律纠纷） | `route` + `policy.yaml` 关键词清单 | 强制转人工，不生成业务回答 |
 | 用户点踩 | 反馈接口 | 进入待复核列表，由 BO 决定是否回复用户 |
 
