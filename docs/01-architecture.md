@@ -1,7 +1,8 @@
-# Venom / ENGIE AI Assistant：代码版核心架构方案（v3）
+# Venom / ENGIE AI Assistant：代码版核心架构方案（v3.1）
 
-> 版本：2026-12-11 · 取代 v1《独立代码复刻方案与系统架构》和 v2
-> 本文定位：代码版的**需求规格 + 架构设计 + 实施路线**。转人工扩展见 [02-hitl-extension.md](02-hitl-extension.md)。
+> 版本：2026-12-12 · 取代 v1《独立代码复刻方案与系统架构》、v2 和 v3
+> 本文定位：代码版的**需求规格 + 架构设计 + 实施路线**。转人工扩展见 [02-hitl-extension.md](02-hitl-extension.md)，评测记录见 [03-eval-log.md](03-eval-log.md)。
+> v3.1 变更：重排改用 qwen3-rerank（与 Dify 一致）；Top-K 默认 8；来源改为结构化元数据；评测协议（3 票评委、温度 0、冒烟集 + 全量把关）；P2 进度。
 
 ---
 
@@ -115,7 +116,7 @@ Dify 版仍在迭代，代码版不逐节点照搬，而是和 Dify 版追同一
 | `contextualize` | LLM（small，JSON 输出） | 输出 `{standalone_query, is_followup}`：追问才合并上文，话题切换则原样使用当前问题；**只改写、不回答** | MT01–03 |
 | `route` | LLM（small，JSON 输出） | 输出 `{intent, confidence, supplier, asks_amount}`；intent ∈ `docs / data / acces / action / out_of_scope`（前四个与测试集 `categorie` 取值相同，便于直接算混淆矩阵） | 全部 |
 | `policy_gate` | 确定性 | 读 `policy.yaml`：非 ENGIE 供应商 → 范围外回复；问佣金金额 → 固定拒绝；角色无权限（call 查 data）→ 固定拒绝；action → 固定引导 | FAQ09…、PIE01/04、DAT03、ACT01 |
-| `docs_skill` | 检索 + LLM（medium） | 混合检索 → 重排 → **可答性判定**（重排分数阈值，在评测集上校准）→ 仅依据片段回答并附来源；不可答时输出拒答模板 | FAQ / COL / STA / MT |
+| `docs_skill` | 检索 + LLM（medium） | 混合检索 → 重排 → **可答性判定**（待做：重排分数只在单次请求内可比，需结合 LLM 结构化判断，在评测集上校准）→ 仅依据片段回答；来源作为结构化元数据返回，不写进正文；不可答时输出拒答模板 | FAQ / COL / STA / MT |
 | `data_skill` | LLM 提取 + 确定性 | 提取 `{periode, perimetre, vendeur, statut}` → `dates` 计算起止日 → `crm.get_sales()` → 确定性整理统计 → LLM 只负责措辞，**回答中的数字必须都来自 API 返回** | DAT01–04、PIE05 |
 | `acces_skill` | 确定性 + 模板 | `crm.get_access()` → `access.diagnose()`（阈值读配置；有 `statut_accreditation` 时优先用它）→ 模板回复 | ACC01–02 |
 | `fixed_reply` | 确定性 | 渲染 `policy.yaml` 中的固定文本；写操作请求（取消、修改、重新激活）**一律不执行、不假装执行**，只引导 manager / back-office | ACT01、DAT03、范围外 |
@@ -128,11 +129,11 @@ Dify 版仍在迭代，代码版不逐节点照搬，而是和 Dify 版追同一
 已完成：
 - 父子切片（`***` 2500 / `\n` 400）与通用切片（`***` 1000），26 个文档 → 206 个父块 / 1924 个子块。
 - `kb_children`：1024 维 HNSW 余弦索引 + `to_tsvector('french')` GIN 索引。
-- 向量 Top-20 + FTS Top-20 → RRF（k=60）按 `parent_id` 融合 → 回表父段落 → 可插拔重排（`none` / `bge-reranker-v2-m3`）。
+- 向量 Top-20 + FTS Top-20 → RRF（k=60）按 `parent_id` 融合 → 回表父段落 → 可插拔重排：`dashscope`（qwen3-rerank，与 Dify 版同一模型，默认）/ `local`（bge-reranker-v2-m3，本地 CPU/MPS 每题 40–100 s，仅作消融）/ `none`。重排失败时退回 RRF 顺序。
+- 最终 Top-K 可配置，默认 8；基线 hit@8 = 0.984、MRR = 0.893（61 题有来源标注）。
 
 待补：
-- **最终 Top-K 设为可配置，默认 8**（当前代码默认 5），用 hit@8 / MRR 评估后再定。
-- **可答性判定**：RRF 分数没有校准，不能直接当阈值；用重排分数或 LLM 结构化判断，阈值在评测集上校准。
+- **可答性判定**：RRF 分数没有校准，qwen3 分数也只在单次请求内可比，不能直接当全局阈值；用"重排分数 + LLM 结构化判断"，阈值在评测集上校准。知识库无依据的 11 题（FAQ02/12/17/18/19/30/36/54/62/63、MT03）是主要验证对象。
 - **元数据**：`kb_parents.metadata` 增加 `supplier`、`kb_version`、`validated_at`（测试集中多条参考答案标注"corrigé par le back-office le 04/12"，知识库会持续修订）；检索可按供应商过滤。
 - **入库校验**：入库后输出片段数统计，和 Dify 知识库的片段数核对。
 
@@ -217,11 +218,12 @@ fixed_replies:
 | 模型 | Mistral：small（改写、分类、提取）、medium（回答） | 与 Dify 版一致，差异可归因于架构 |
 | 向量化 | `mistral-embed`（1024 维） | 若与 Dify 知识库模型不同，在报告中注明 |
 | 存储 | PostgreSQL 16 + pgvector + 法语 tsvector | 向量、全文、会话一个库 |
-| 重排 | `bge-reranker-v2-m3`（本地，可关闭） | 消融项 |
+| 重排 | qwen3-rerank（DashScope 国际站，与 Dify 一致）；`bge-reranker-v2-m3` 本地备选 | 可关闭，作为消融项 |
 | 结构化输出 | Pydantic + Mistral JSON 模式 | 分类、改写、提取的输出必须可解析 |
 | 模拟 CRM | FastAPI + SQLAlchemy + Faker + PyJWT | 独立服务，两版共用 |
 | 观测 | Langfuse（Docker 自建） | 每个节点一个 span |
-| 测试 | pytest + `regression.py`（后端适配器） | 单元测试管确定性逻辑，回归测试管整体效果 |
+| 测试 | pytest + `eval/`（与 `regression.py` 共用评分逻辑） | 单元测试管确定性逻辑，回归测试管整体效果 |
+| 评委 | `mistral-large-latest`，每题 3 票取多数（可切换 Claude） | 与公司评委一致，两版对比用同一评委 |
 
 ---
 
@@ -246,7 +248,9 @@ venom-assistant-code/
 ├── tests/            test_chunking, test_retrieve, test_dates, test_guard,
 │                     test_policy, test_format, test_access,
 │                     test_crm（含"只发 GET"断言）, test_mock_crm, test_graph
-├── eval/             tests_regression.csv（Git 忽略）, run_eval.py, adapters/, reports/
+├── eval/             run_eval.py, scoring.py, judges.py, rejudge.py, compare_runs.py,
+│                     check_inventions.py, label_sources.py, smoke_ids.txt, judge_prompt.txt
+│                     （tests_regression.csv、source_labels.csv、reports/ 不进 Git）
 ├── data/             知识库原文（Git 忽略）
 └── docs/             本文档、HITL 扩展方案
 ```
@@ -259,7 +263,7 @@ venom-assistant-code/
 | :--- | :--- | :--- | :--- |
 | **P0** | 仓库、Docker pgvector、配置、密钥隔离 | `docker compose up` 一条命令启动 | ✅ |
 | **P1** | 切片、向量化、全文索引入库 | 片段数与 Dify 一致；COL01–05 能检索到 | ✅（待补片段数核对） |
-| **P2** | **评测先行** + docs 技能：`regression.py` 后端适配器、检索调参、可答性判定、带来源回答、`contextualize` | 代码版能跑完整测试集；docs 类 OK 率接近 Dify；hit@8 / MRR 有基线；MT01–03 通过 | 混合检索 ✅，其余待做 |
+| **P2** | **评测先行** + docs 技能：评测体系、检索调参、可答性判定、带来源回答、`contextualize`、Dify 后端适配器 | 代码版能跑完整测试集；docs 类 OK 率接近 Dify；hit@8 / MRR 有基线；MT01–03 通过 | 评测体系 ✅、混合检索 + qwen3 重排 ✅、`contextualize` ✅、回答 prompt v2 ✅（OK 15/72，关键题 5/7）；可答性判定、Dify 适配器待做 |
 | **P3** | `input_guard`、`route`、`policy_gate`、`output_guard`、`PostgresSaver` | 路由准确率 ≥ 90%；PIE01–04、ACT01、范围外题全过 | 待做 |
 | **P4** | **模拟 CRM + 虚拟数据库**，以及 `dates`、`crm`、`data_skill`、`acces_skill`；Dify 版的模拟节点换成 HTTP 请求节点 | 模拟 CRM 单测全过；两版的 DAT01–04、ACC01–02、PIE05 都在同一数据上通过 | 待做 |
 | **P5** | 代码版 API：`POST /chat`（SSE）、`/health`；可选自建 demo 页面 | 流式输出可测首字时间 | 待做 |
@@ -278,8 +282,15 @@ venom-assistant-code/
 
 ## 八、 评测与消融
 
+**评测协议（已实现）**：
+- 评分逻辑与公司 `regression.py` 一致（规则、评委提示词、结论映射）。
+- 评委每题 3 票取多数：单票评委对同一回答重复打分，20 题里 4 题结论翻转（都在"是否编造"一项）。
+- 评测时回答温度固定为 0；每轮记录 git 版本、模型、温度、提示词与测试集指纹。
+- 迭代用冒烟集（20 题，约 3 分钟），确认后跑全量 72 题把关（约 8 分钟）；逐题对比上一轮，变化超过噪声（冒烟集 ±2–3 题）才算改进。
+- 诊断指标：`check_inventions` 核对评委判的"编造"是否真的没有原文依据（首轮 62 题中 40 题其实有依据，说明参考答案不全）。只用于诊断，官方分数仍用公司评委。
+
 **测试集维护**：
-- 增加 `source_doc` 列，用于计算检索指标 hit@8 / MRR。
+- 来源标注放在单独的 `eval/source_labels.csv`（共享测试集不改），用于计算 hit@8 / MRR；11 题"无支持段落"待人工复核。
 - 抽出约 15 题标为 `cachee=oui`，只在最终对比时跑一次。
 - 每次知识库修订记录 `kb_version`；虚拟数据库记录 seed 与 fixture 版本。
 - STA02 的参考答案待 back-office 补齐。
