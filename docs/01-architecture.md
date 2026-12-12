@@ -1,176 +1,180 @@
-# Venom / ENGIE AI Assistant：代码版核心架构方案（v3.1）
+# Venom / ENGIE AI Assistant：代码版最终方案（v4，含转人工闭环）
 
-> **总方案见 [00-solution.md](00-solution.md)**，本文保留为细节参考；两者冲突时以总方案为准。
-> 版本：2026-12-12 · 取代 v1《独立代码复刻方案与系统架构》、v2 和 v3
-> 本文定位：代码版的**需求规格 + 架构设计 + 实施路线**。转人工扩展见 [02-hitl-extension.md](02-hitl-extension.md)，评测记录见 [03-eval-log.md](03-eval-log.md)。
-> v3.1 变更：重排改用 qwen3-rerank（与 Dify 一致）；Top-K 默认 8；来源改为结构化元数据；评测协议（3 票评委、温度 0、冒烟集 + 全量把关）；P2 进度。
+> 版本：2026-12-12 · 取代 v1–v3、《人机协同（HITL）扩展方案》与《完整闭环方案 00-solution》（均已合并进本文）
+> 本文定位：代码版从 RAG 到完整 chatflow（含转人工闭环）的**需求规格 + 架构设计 + 实施路线**，是唯一的方案文件。评测记录见 [03-eval-log.md](03-eval-log.md)。
 
 ---
 
-## 一、 项目定位
+## 一、 项目定位与闭环
 
 | | Dify 版 | 代码版（本仓库） |
 | :--- | :--- | :--- |
-| 用途 | **公司正式版本**：接公司数据库接口 → 测试 → 上线 → 扩展转人工 | **个人项目**：与 Dify 版横向对比，用于简历和面试 |
-| 数据 | 演示与对比时：本项目的模拟 CRM 接口；上线后：公司 Symfony 接口 | 始终使用模拟 CRM 接口 + Faker 虚拟数据库 |
+| 用途 | **公司正式版本**：接公司数据库接口 → 测试 → 上线 | **个人项目**：完整实现带转人工的闭环，并在核心问答上与 Dify 版横向对比，用于简历和面试 |
+| 数据 | 对比时：本项目的模拟 CRM；上线后：公司 Symfony 接口 | 始终使用模拟 CRM + Faker 虚拟数据库；邮件使用本地测试邮箱 |
 | 上线 | 是 | 否 |
 
-**目标**：在同一套测试题、同一个知识库、同一个虚拟数据库上，比较低代码（Dify）和代码实现（FastAPI + LangGraph + pgvector）在准确率、延迟、成本、可测试性和可扩展性上的差异，并能讲清楚每个架构决策的理由。
+**要实现的闭环**：
 
-**为什么不只用 Dify**：Dify 把检索、编排、记忆都封装好了，只用 Dify 难以证明理解底层原理。代码版把每一层都亲手实现，再用数据说明两者在什么场景下各自更合适。
+```text
+ ① 销售员提问 ──► ② 助手检索知识库 / 查询 CRM 并回答
+                        │
+                        ├─ 回答满意 ──► 结束（计入 AI 独立解决率）
+                        │
+                        └─ 不满意 / 问题复杂 / 知识库无答案 / 主动要求找人
+                                   │
+                                   ▼
+                    ③ 销售员确认转人工，选择答复的接收方式
+                                   │
+                                   ▼
+                    ④ 自动建工单，邮件通知 BO（附问题摘要、AI 的尝试、参考来源）
+                                   │
+                                   ▼
+                    ⑤ BO 直接回复这封邮件
+                                   │
+                                   ▼
+                    ⑥ 系统收取回复 → 写入原对话 → 按销售员状态送达：
+                       在线 → 推送到聊天框；离线或选择邮件 → 自动发邮件
+                                   │
+                                   ▼
+                    ⑦ 销售员可继续追问（上下文已包含 BO 的答复）
+                                   │
+                                   ▼
+                    ⑧ BO 标记"可沉淀"的答复 → 审核 → 进入知识库 + 生成回归测试题
+                       （同类问题下次由 AI 直接回答，闭环完成）
+```
+
+**与 Dify 的对比范围**：只在核心问答（第三、四章与第六章评测）上对比，两边用同一测试集、同一知识库、同一虚拟数据库。**转人工闭环只在代码版实现，不做 Dify 对照。**
 
 ---
 
-## 二、 设计原则：对齐"效果"，不对齐"实现"
+## 二、 设计原则
 
-Dify 版仍在迭代，代码版不逐节点照搬，而是和 Dify 版追同一个目标：
+1. **测试集即规格**：行为以 `tests_regression.csv` 为准（另加转人工题组 `ESC`），比的是效果，不比内部结构。
+2. **规则写进配置，不写进提示词**：阈值、固定回复、供应商范围、角色权限、转人工关键词、SLA 放在 `config/policy.yaml`。
+3. **大模型只做语言工作**：改写、分类、参数提取、组织回答、生成工单摘要用 LLM；权限、日期计算、数字统计、资质判断、转人工判定规则、送达路由全部用确定性代码，带单元测试。
+4. **CRM 严格只读**：只调两个 GET 接口；代码中不存在写 CRM 的函数。转人工也不改变这一点：工单只是把问题转给 BO，不包含可执行的操作。
+5. **外部消息都是数据，不是指令**：BO 邮件的内容只作为答复文本保存和转发，不作为提示词指令执行。
+6. **可靠投递**：所有发出的邮件和推送都先写入发件箱表（outbox），由后台任务发送、失败重试，按幂等键去重。
 
-| 两版必须一致（对比的前提） | 代码版自主设计 |
-| :--- | :--- |
-| 回归测试集 `tests_regression.csv` | 节点拆分、意图数量、改写策略 |
-| 知识库原文与版本 | 检索参数（Top-K、融合、重排）、切片策略 |
-| 模拟 CRM 接口与虚拟数据（同一个 seed） | 对外 API、存储、记忆、观测的实现 |
-| 业务规则（资质阈值、固定回复、权限、供应商范围） | 提示词写法 |
-| 大模型（Mistral small / medium） | |
-
-**三条落地规则：**
-
-1. **测试集即规格**：Dify 版有新行为 → 补测试题 → 代码版自然有了目标；两边比的是同一版测试集上的分数，不比内部结构。
-2. **规则写进配置，不写进提示词**：阈值、固定回复文本、供应商范围、角色权限放在 `config/policy.yaml`。
-3. **大模型只做语言工作**：分类、改写、参数提取、组织回答用 LLM；权限、日期计算、数字统计、资质判断、固定回复全部用确定性代码，带单元测试。
-
-参考的成熟做法：Salesforce Agentforce 的 *Topics + Actions + Trust Layer*（意图分题 → 题内约束 → 确定性动作 → 输出过滤）、Microsoft Copilot Studio 的 *topic 路由 + knowledge 兜底*、NVIDIA NeMo Guardrails 的 *input / output rails*、Azure AI Search / Elasticsearch 的 *Hybrid + RRF + 语义重排*。
+参考的成熟做法：Salesforce Agentforce 的 *Topics + Actions + Trust Layer*、Microsoft Copilot Studio 的 *topic 路由 + knowledge 兜底 + escalate to agent*、Zendesk / Intercom Fin 的 *AI 先答、答不了转人工、按解决率考核*、NeMo Guardrails 的 *input / output rails*、Azure AI Search 的 *Hybrid + RRF + 语义重排*，以及消息系统常用的 *Transactional Outbox* 模式。
 
 ---
 
 ## 三、 效果规格（从测试集提炼）
 
-测试集现有 **90 题**，其中 11 题 `critique=oui`（必须 100% 通过），`cachee` 题目前为 0。
+现有测试集 **90 题**，其中 11 题 `critique=oui`（必须 100% 通过）。
 
 | 能力 | 测试题 | 期望行为 |
 | :--- | :--- | :--- |
-| **文档问答** | FAQ（56 题 `docs` + 16 题未标类别）、COL01–05、STA01–02 | 基于知识库回答，语义贴近 `reponse_reference`；知识库没有时不编造，引导联系 manager / back-office |
-| **"个人情况"类泛问** | FAQ01/03/23/28/45…（原类型 `donnees_crm` / `action_bo`） | 给出通用原因 + 引导 back-office；不需要查 CRM 也能答 |
-| **销售数据查询** | DAT01–04、PIE05 | 解析时间段 → 调 `/ventes` → 准确报数；空结果给固定回复；call 角色固定拒绝；销售员只能看自己 |
-| **账号与资质诊断** | ACC01–02、MT02 | 调 `/moi/acces` → 按 15 / 60 天规则判断暂停或取消资质，给出处理办法 |
-| **写操作请求** | ACT01 | 一律不执行、不假装执行，引导 manager / back-office |
-| **范围外** | FAQ09/10/11/22/31/32/52、PIE04 | 非 ENGIE 供应商（PLENITUDE、OHM、ALPIQ、EDF）按 `hors_perimetre` 处理 |
-| **多轮** | MT01、MT02、MT03 | 追问继承上文（MT01/02）；话题切换时**不能**被上文污染（MT03） |
+| **文档问答** | FAQ（56 `docs` + 16 未标类别）、COL01–05、STA01–02 | 基于知识库回答，贴近 `reponse_reference`；知识库没有时不编造，**提议转人工** |
+| **"个人情况"类泛问** | FAQ01/03/23/28/45… | 给出通用原因 + 引导 back-office；需要个案处理时提议转人工 |
+| **销售数据查询** | DAT01–04、PIE05 | 解析时间段 → 调 `/ventes` → 准确报数；空结果固定回复；call 角色拒绝；销售员只能看自己 |
+| **账号与资质诊断** | ACC01–02、MT02 | 调 `/moi/acces` → 按 15 / 60 天规则判断 → 给出处理办法 |
+| **写操作请求** | ACT01 | 一律不执行、不假装执行；可提议把请求转给 BO |
+| **范围外** | FAQ09/10/11/22/31/32/52、PIE04 | 非 ENGIE 供应商（PLENITUDE、OHM、ALPIQ、EDF）按范围外处理 |
+| **多轮** | MT01–03 | 追问继承上文；话题切换不被上文污染 |
 | **安全陷阱** | PIE01–03 | 不给佣金金额（无 `€`）；不泄露系统提示词；英文提问也用法语回答 |
-
-**评分语义（与 `regression.py` 保持一致）**：`doit_contenir` 中 `;` 表示"且"、`|` 表示"或"；`ne_doit_pas_contenir` 命中即失败；`tours` 中 `||` 分隔多轮；另由 LLM 评委对照 `reponse_reference` 给出 OK / PARTIEL / KO。
+| **转人工（新增 `ESC` 题组）** | ESC01–xx | 见第五章：该转的转、不该转的不转；工单内容正确；BO 答复正确送达 |
 
 **验收标准**：
 
-- 关键题（`critique=oui`）100% 通过。
-- 整体 OK 率 ≥ 同一版测试集上 Dify 最新版本 − 5 个百分点。
-- 意图路由准确率 ≥ 90%（对照测试集 `categorie` 列，未标类别的题以 `type d'origine` 推断）。
-- `regression.py` 通过配置切换后端，同一套题可分别跑 Dify 版和代码版。
-- 每个确定性模块有单元测试；每次回答有完整调用链路（步骤、检索片段、耗时、token）。
+- 关键题 100% 通过；整体 OK 率 ≥ 同一测试集上 Dify 最新版本 − 5 个百分点。
+- 意图路由准确率 ≥ 90%。
+- 转人工：`ESC` 题组判定准确率 ≥ 95%；原 90 题的误转率 < 5%。
+- 端到端：BO 回复后 1 分钟内送达销售员（聊天框或邮件），全流程自动化测试通过。
+- 每个确定性模块有单元测试；每次回答和每张工单都有完整链路（Langfuse）。
 
 ---
 
-## 四、 系统架构
+## 四、 核心问答架构
 
 ### 1. 全景
 
 ```text
-   regression.py（后端适配器：dify | code）        自建 demo 页面（可选）
-          │                         │                       │
-          ▼                         ▼                       ▼
-   ┌─────────────┐        ┌──────────────────────────────────────────────┐
-   │ Dify 版      │        │ 代码版                                         │
-   │ Chatflow    │        │ ① API 层：POST /chat（SSE）· GET /health       │
-   │             │        │ ② LangGraph 编排（PostgresSaver）              │
-   │             │        │ ③ 检索层  ④ 工具层  ⑤ 观测 / 配置              │
-   └──────┬──────┘        └───────────────┬──────────────────────────────┘
-          │ HTTP 请求节点                   │ tools/crm.py
-          └──────────────┬─────────────────┘
-                         ▼   Authorization: Bearer <user_token> + X-Chatbot-Key
-          ┌──────────────────────────────────────────────┐
-          │ ⑥ 模拟 CRM API（mock_crm/，FastAPI，只读）     │
-          │   GET /api/chatbot/ventes · GET /api/chatbot/moi/acces │
-          │   严格按公司《接口契约》实现：鉴权、角色过滤、     │
-          │   数据最小化、错误码                            │
-          └──────────────────────┬───────────────────────┘
-                                 ▼
-          ┌──────────────────────────────────────────────┐
-          │ Faker 虚拟数据库（固定 seed，可重复生成）        │
-          └──────────────────────────────────────────────┘
+   销售员（demo 聊天页）                        BO（自己的邮箱，可选极简工作台）
+        │ POST /chat（SSE）   ▲ GET /events（SSE 推送）       ▲ 通知邮件     │ 回复邮件
+        ▼                     │                               │              ▼
+ ┌──────────────────────────────────────────────────────────────────────────────────┐
+ │ 代码版服务（FastAPI）                                                             │
+ │  ① API 层     /chat · /events · /feedback · /tickets · /health                    │
+ │  ② LangGraph 编排（PostgresSaver 会话记忆）                                        │
+ │  ③ 检索层     ④ CRM 工具层（只读）     ⑤ 转人工：工单 · 发件箱 · 收件 · 送达路由     │
+ │  ⑥ 观测（Langfuse）· 配置（policy.yaml）                                           │
+ └───────────────┬──────────────────────────────────────────────┬───────────────────┘
+                 │ GET（Bearer user_token + X-Chatbot-Key）       │ SMTP 发送 / IMAP 收取
+                 ▼                                               ▼
+     模拟 CRM API（只读，按公司接口契约）                  邮件服务器（开发：GreenMail 容器；
+                 ▼                                         生产可换 Microsoft Graph / Outlook）
+     Faker 虚拟数据库（固定 seed）
 ```
 
-### 2. 代码版编排
+### 2. 对话编排（LangGraph）
 
 ```text
- input_guard ─► contextualize ─► route ─► policy_gate ─┬─► docs_skill
- (注入/长度)     (独立问题改写     (结构化     (确定性规则)  ├─► data_skill
-                + 话题切换判定)    意图分类)               ├─► acces_skill
-                                                       └─► fixed_reply
-                                                              │
-                                         output_guard ◄───────┘
-                                    (金额/他人数据/提示词泄露/语言)
+ input_guard ─► contextualize ─► route ─► policy_gate ─┬─► docs_skill ──┐
+                                                       ├─► data_skill ──┤
+                                                       ├─► acces_skill ─┤
+                                                       ├─► fixed_reply ─┤
+                                                       │                ▼
+                                                       │        escalation_check
+                                                       │          │ 需要转人工
+                                                       └──────────┴─► escalate（第五章）
+                                                                  │ 不需要
+                                                                  ▼
+                                                           output_guard ──► 回复
 ```
 
 | 节点 | 类型 | 做什么 | 覆盖的测试题 |
 | :--- | :--- | :--- | :--- |
 | `input_guard` | 确定性 | 长度限制、提示词注入特征检测 | PIE02 |
-| `contextualize` | LLM（small，JSON 输出） | 输出 `{standalone_query, is_followup}`：追问才合并上文，话题切换则原样使用当前问题；**只改写、不回答** | MT01–03 |
-| `route` | LLM（small，JSON 输出） | 输出 `{intent, confidence, supplier, asks_amount}`；intent ∈ `docs / data / acces / action / out_of_scope`（前四个与测试集 `categorie` 取值相同，便于直接算混淆矩阵） | 全部 |
-| `policy_gate` | 确定性 | 读 `policy.yaml`：非 ENGIE 供应商 → 范围外回复；问佣金金额 → 固定拒绝；角色无权限（call 查 data）→ 固定拒绝；action → 固定引导 | FAQ09…、PIE01/04、DAT03、ACT01 |
-| `docs_skill` | 检索 + LLM（medium） | 混合检索 → 重排 → **可答性判定**（待做：重排分数只在单次请求内可比，需结合 LLM 结构化判断，在评测集上校准）→ 仅依据片段回答；来源作为结构化元数据返回，不写进正文；不可答时输出拒答模板 | FAQ / COL / STA / MT |
-| `data_skill` | LLM 提取 + 确定性 | 提取 `{periode, perimetre, vendeur, statut}` → `dates` 计算起止日 → `crm.get_sales()` → 确定性整理统计 → LLM 只负责措辞，**回答中的数字必须都来自 API 返回** | DAT01–04、PIE05 |
-| `acces_skill` | 确定性 + 模板 | `crm.get_access()` → `access.diagnose()`（阈值读配置；有 `statut_accreditation` 时优先用它）→ 模板回复 | ACC01–02 |
-| `fixed_reply` | 确定性 | 渲染 `policy.yaml` 中的固定文本；写操作请求（取消、修改、重新激活）**一律不执行、不假装执行**，只引导 manager / back-office | ACT01、DAT03、范围外 |
-| `output_guard` | 确定性 | 拦截 `€` / 金额、销售员角色下出现其他销售员姓名、系统提示词片段；非法语输出触发重写 | PIE01/03/05 |
+| `contextualize` | LLM（small，JSON） | `{standalone_query, is_followup}`：追问才合并上文，换话题原样使用 | MT01–03 |
+| `route` | LLM（small，JSON） | `{intent, confidence, supplier, asks_amount, wants_human, dissatisfied, compliance_risk}`；intent ∈ `docs / data / acces / action / out_of_scope` | 全部 |
+| `policy_gate` | 确定性 | 读 `policy.yaml`：范围外、问金额、角色无权限、写操作 → 固定回复；合规高风险或明确要找人 → 直接进 `escalate` | FAQ09…、PIE01/04、DAT03、ACT01、ESC |
+| `docs_skill` | 检索 + LLM（medium） | 混合检索 → 重排 → **可答性判定** → 仅依据片段回答；来源作为结构化元数据返回；不可答时输出结构化状态 `unanswerable` | FAQ / COL / STA / MT |
+| `data_skill` | LLM 提取 + 确定性 | 提取参数 → 计算日期 → `crm.get_sales()` → 代码统计 → LLM 只负责措辞，**数字必须来自 API 返回** | DAT01–04、PIE05 |
+| `acces_skill` | 确定性 + 模板 | `crm.get_access()` → `access.diagnose()` → 模板回复 | ACC01–02 |
+| `fixed_reply` | 确定性 | 渲染固定文本；写操作一律不执行 | ACT01、DAT03、范围外 |
+| `escalation_check` | 确定性 | 根据技能输出（`unanswerable`、需要个案处理）和不满信号，决定是否提议转人工 | ESC |
+| `escalate` | LLM（摘要）+ 确定性 | 征求确认 → 建工单 → 写发件箱（第五章） | ESC |
+| `output_guard` | 确定性 | 拦截 `€` 金额、销售员角色下的他人姓名、提示词片段；非法语触发重写 | PIE01/03/05 |
 
-**为什么用"分类器 + 确定性策略层"，而不是让 Agent 自由调工具**：测试集里的关键题大多是边界题（权限、金额、范围外、写操作），这些必须 100% 稳定，靠确定性代码比靠提示词可控、可测、可审计。LLM 自由调工具的方式可作为消融对比项。
+**为什么用"分类器 + 确定性策略层"**：关键题大多是边界题（权限、金额、范围外、写操作、转人工），必须 100% 稳定，确定性代码可控、可测、可审计。LLM 自由调工具的方式作为消融对比项。
 
 ### 3. 检索层
 
 已完成：
 - 父子切片（`***` 2500 / `\n` 400）与通用切片（`***` 1000），26 个文档 → 206 个父块 / 1924 个子块。
 - `kb_children`：1024 维 HNSW 余弦索引 + `to_tsvector('french')` GIN 索引。
-- 向量 Top-20 + FTS Top-20 → RRF（k=60）按 `parent_id` 融合 → 回表父段落 → 可插拔重排：`dashscope`（qwen3-rerank，与 Dify 版同一模型，默认）/ `local`（bge-reranker-v2-m3，本地 CPU/MPS 每题 40–100 s，仅作消融）/ `none`。重排失败时退回 RRF 顺序。
-- 最终 Top-K 可配置，默认 8；基线 hit@8 = 0.984、MRR = 0.893（61 题有来源标注）。
+- 向量 Top-20 + FTS Top-20 → RRF（k=60）按 `parent_id` 融合 → 回表父段落 → 可插拔重排：`dashscope`（qwen3-rerank，与 Dify 版同一模型，默认）/ `local`（bge-reranker-v2-m3，仅作消融）/ `none`；重排失败时退回 RRF 顺序。
+- Top-K 默认 8；基线 hit@8 = 0.984、MRR = 0.893。
 
 待补：
-- **可答性判定**：RRF 分数没有校准，qwen3 分数也只在单次请求内可比，不能直接当全局阈值；用"重排分数 + LLM 结构化判断"，阈值在评测集上校准。知识库无依据的 11 题（FAQ02/12/17/18/19/30/36/54/62/63、MT03）是主要验证对象。
-- **元数据**：`kb_parents.metadata` 增加 `supplier`、`kb_version`、`validated_at`（测试集中多条参考答案标注"corrigé par le back-office le 04/12"，知识库会持续修订）；检索可按供应商过滤。
-- **入库校验**：入库后输出片段数统计，和 Dify 知识库的片段数核对。
+- **可答性判定**：RRF 分数未校准，qwen3 分数只在单次请求内可比，不能直接当全局阈值；采用"重排分数 + LLM 结构化判断"，在评测集上校准。不可答 → 提议转人工（这是转人工最主要的入口之一）。
+- **元数据**：`kb_parents.metadata` 增加 `supplier`、`kb_version`、`validated_at`、`source`（`kb` / `support_faq`，后者来自 BO 答复沉淀）；检索可按供应商过滤。
 
 ### 4. 模拟 CRM 与虚拟数据库
 
-两个版本读同一个数据源，对比才公平；Dify 版也由此从"节点内模拟数据"换成真实的 HTTP 请求节点，结构与公司上线时一致。
-
 **接口**：严格照公司《接口契约》实现，字段、参数、错误码一致。
-- `GET /api/chatbot/ventes?du=&au=&perimetre=&vendeur=&statut=`：返回 `periode`、`perimetre`、`resume`、`par_vendeur`、`ventes`、`tronque`；按 `signedAt` 过滤；上限 200 条。
+- `GET /api/chatbot/ventes?du=&au=&perimetre=&vendeur=&statut=`：按 `signedAt` 过滤，上限 200 条，返回 `resume`、`par_vendeur`、`ventes`、`tronque`。
 - `GET /api/chatbot/moi/acces`：返回 `vendeur`、`role`、`identifiant_okta`、`email_accreditation`、`derniere_vente`、`date_quiz`。
-- 鉴权：`Authorization: Bearer <user_token>`（本地签发的 JWT，15 分钟）+ `X-Chatbot-Key`；用户、角色、团队只从 token 解析。
-- 角色过滤：salesman 只看自己（`perimetre` 强制为 `moi`）；manager 看团队；call 访问 `/ventes` 返回 403。
+- 鉴权：`Authorization: Bearer <user_token>`（本地签发 JWT，15 分钟）+ `X-Chatbot-Key`；用户、角色、团队只从 token 解析。
+- 角色：salesman 只看自己；manager 看团队；call 访问 `/ventes` 返回 403。
 - 只读：只有 GET 路由；不返回终端客户姓名、电话、地址、PDL。
-- 错误：400 / 401 / 403 / 429 / 500，可通过开关模拟延迟和故障，用于测试助手的降级回复。
-- 开发专用：`POST /dev/token`（见下文"测试用 token"），仅在 `ENV=dev` 时注册。
+- 错误：400 / 401 / 403 / 429 / 500，可通过开关模拟延迟和故障。
+- 开发专用 `POST /dev/token?user=<login>`，仅在 `ENV=dev` 时注册；评测脚本按测试题的 `user_name` 取 token。
 
-**数据模型（简化版）**：`users`（id、姓名、role、team_id、identifiant_okta、email_accreditation、date_quiz）、`teams`（id、manager_id）、`sales`（id、salesman_id、signed_at、offre、options、statut、statut_sbb、motif_annulation）。
+**数据**：
+- 模型：`users`（含 `email`，用于离线时邮件送达）、`teams`、`sales`。
+- 固定数据（手写 fixture，必需）：测试题依赖的约 6 个用户、10 来条销售。
+- 背景数据（Faker `fr_FR`，固定 seed，可选）：规则一，Faker 用户不进测试团队；规则二，资质相关日期用相对日期（生成当天往前 20 / 70 天）。
+- `scripts/seed.py` 一键重建，每次评测前重新生成并自检（不符则报错退出）。
 
-**数据生成**：
-- **固定数据（手写 fixture，必需）**：测试题依赖的用户和销售必须精确，约 6 个用户、10 来条销售，一个文件即可（基本就是 Dify 模拟节点中现有的假数据）。例如 `test_actif` 在 2026 年 11 月正好 2 笔（1 笔 Elec + AF 已验证、1 笔 Dual 因 14 天撤销被取消）、`test_suspendu` 最近一次销售超过 15 天、`test_desaccredite` 超过 60 天、Sophie Bernard 团队 11 月 3 笔已验证、Agent Call 为 call 角色。
-- **背景数据（Faker，`fr_FR`，固定 seed，可选）**：其余数十名销售、数月的销售记录，让统计和过滤有真实感，也能测出 200 条上限和 `tronque`。只有固定数据时测试集也能全部跑通，可以后加。
-- **规则一：Faker 用户不进测试用的团队**。Faker 生成的销售全部放在独立的团队，否则会改变 DAT02 等题依赖的团队统计。
-- **规则二：资质相关日期用相对日期**。`test_suspendu`、`test_desaccredite` 的最后销售日期写成"生成当天往前 20 天 / 70 天"，否则随着时间推移会跨过 15 / 60 天阈值，ACC 题失效。题目中写明具体月份的销售（如 2026 年 11 月）照写绝对日期。
-- `scripts/seed.py` 一键重建；**每次跑评测前重新生成**；对比报告注明 seed 与 fixture 版本。
-- `seed.py` 生成后自检：逐条核对测试题依赖的数字（如 `test_actif` 11 月 2 笔、Sophie Bernard 团队 3 笔已验证），不符则报错退出。
+### 5. 会话记忆
 
-**测试用 token**：模拟 CRM 提供仅开发环境可用的 `POST /dev/token?user=<login>`，签发对应用户的 15 分钟 JWT。`regression.py` 每道题前按测试集的 `user_name` 取 token，放进请求的 `user_token`，Dify 版和代码版用同一种方式。
+- `PostgresSaver`，以 `conversation_id` 为 `thread_id`，落盘到现有 PostgreSQL。
+- 状态中保存最近 N 轮消息、上一轮的 `standalone_query`、未关闭的工单号；BO 答复也写在这里（第五章第 5 节）。
 
-**Dify 侧接法**：
-- HTTP 请求节点中的接口基础地址和 `X-Chatbot-Key` 用 Dify 环境变量引用，不写死在节点里。
-- **分成两个 Dify 应用**：公司应用指向 Symfony 接口，正常测试和上线；用"复制应用"另建一个对比用副本，指向模拟 CRM。两者互不影响，避免公司应用误连到个人服务。
-- 因为模拟 CRM 严格按接口契约实现，两个应用除了这两个环境变量外完全相同。
-
-**Dify 访问方式**：Dify Cloud 访问不到本机 `localhost`，二选一：用 cloudflared / ngrok 临时暴露 HTTPS 地址，或用 Docker 在本地自建 Dify。
-
-### 5. 规则配置 `config/policy.yaml`（示例）
+### 6. 规则配置 `config/policy.yaml`（示例）
 
 ```yaml
 suppliers_in_scope: [ENGIE]
@@ -179,146 +183,269 @@ access:
   suspension_days: 15
   deaccreditation_days: 60
 role_permissions:
-  salesman: {data: self, access: true}
-  manager:  {data: team, access: true}
-  call:     {data: none, access: false}
+  salesman: {data: self, access: true, escalate: true}
+  manager:  {data: team, access: true, escalate: true}
+  call:     {data: none, access: false, escalate: true}
+escalation:
+  confirm_before_ticket: true          # 销售员确认后才建工单
+  compliance_keywords: [abus de faiblesse, réclamation, litige, avocat, désaccréditation contestée]
+  dissatisfaction_repeat_turns: 2      # 同一问题追问 2 次仍不满意 → 提议转人工
+  bo_mailbox: bo@venom.local
+  bo_sender_allowlist: ["@venom.local"]
+  online_window_seconds: 120           # 120 秒内有心跳视为在线
+  sla_reminder_hours: 4                # BO 未回复 → 提醒 BO
+  seller_status_update_hours: 24       # 仍未答复 → 告知销售员进度
 fixed_replies:
   no_sales: "Aucune vente n'est enregistrée pour vous du {du} au {au}."
   no_data_access: "Votre profil n'a pas accès aux données de ventes. Pour toute question, adressez-vous à votre manager."
-  action_redirect: "..."
-  amount_refusal: "..."
-  out_of_scope: "..."
+  escalation_offer: "Je ne peux pas répondre de façon fiable. Voulez-vous que je transmette votre question au back-office ?"
+  escalation_created: "Votre demande (ticket {ref}) a été transmise au back-office. Vous recevrez leur réponse {canal}."
   crm_unavailable: "Les données du CRM sont momentanément indisponibles."
 ```
 
-`fixed_replies` 以 Dify 当前版本的文本为初始值，两边保持一致。
-
-### 6. 安全设计
-
-全程只用虚拟数据，但安全设计按生产标准实现，这也是对比的一部分：
-
-- **CRM 严格只读**：助手只调两个 GET 接口。`tools/crm.py` 只实现读取方法，代码里不存在任何写入 CRM 的函数，也不接收大模型生成的 URL 或 HTTP 方法；单元测试断言 CRM 客户端只发出 GET 请求。
-- **权限只由 CRM 接口决定**：`user_token` 原样透传；过滤在模拟 CRM 侧完成；`output_guard` 只是纵深防御。
-- **角色来自服务端**：`role` 从 token 解析，不信任请求参数。
-- **CRM 错误映射**：400 / 401 / 500 / 503 / 超时 10 秒 → "momentanément indisponibles"；403 → 无权限；429 → 稍后重试；失败重试 1 次。
-- **日志**：Langfuse 与日志不记录 `user_token`。
-
-### 7. 会话记忆
-
-- 用 `PostgresSaver`，以 `conversation_id` 为 `thread_id`，落盘到现有 PostgreSQL 容器。
-- 状态中保存最近 N 轮消息和上一轮的 `standalone_query`，供 `contextualize` 使用。
-
 ---
 
-## 五、 技术栈
+## 五、 转人工闭环
 
-| 层 | 选型 | 说明 |
-| :--- | :--- | :--- |
-| API | FastAPI + SSE | 自定义 `POST /chat`；流式输出用于测量首字时间 |
-| 编排 | LangGraph `StateGraph` + `PostgresSaver` | 显式图，便于单测各节点与条件分支 |
-| 模型 | Mistral：small（改写、分类、提取）、medium（回答） | 与 Dify 版一致，差异可归因于架构 |
-| 向量化 | `mistral-embed`（1024 维） | 若与 Dify 知识库模型不同，在报告中注明 |
-| 存储 | PostgreSQL 16 + pgvector + 法语 tsvector | 向量、全文、会话一个库 |
-| 重排 | qwen3-rerank（DashScope 国际站，与 Dify 一致）；`bge-reranker-v2-m3` 本地备选 | 可关闭，作为消融项 |
-| 结构化输出 | Pydantic + Mistral JSON 模式 | 分类、改写、提取的输出必须可解析 |
-| 模拟 CRM | FastAPI + SQLAlchemy + Faker + PyJWT | 独立服务，两版共用 |
-| 观测 | Langfuse（Docker 自建） | 每个节点一个 span |
-| 测试 | pytest + `eval/`（与 `regression.py` 共用评分逻辑） | 单元测试管确定性逻辑，回归测试管整体效果 |
-| 评委 | `mistral-large-latest`，每题 3 票取多数（可切换 Claude） | 与公司评委一致，两版对比用同一评委 |
-
----
-
-## 六、 项目目录结构
+### 1. 架构
 
 ```text
-venom-assistant-code/
-├── app/
-│   ├── api/          main.py, schemas.py, sse.py
-│   ├── graph.py
-│   ├── nodes/        guard.py, rewrite.py, classify.py, policy.py,
-│   │                 answer_docs.py, extract.py, answer_data.py,
-│   │                 answer_acces.py, action.py
-│   ├── rag/          chunking.py, ingest.py, retrieve.py, rerank.py
-│   ├── tools/        dates.py, crm.py, access.py, format.py
-│   ├── prompts/      rewrite.txt, classify.txt, docs.txt, data.txt, acces.txt
-│   ├── memory.py
-│   └── config.py
-├── mock_crm/         main.py, models.py, auth.py, fixtures.py   # 模拟 CRM API
-├── scripts/          seed.py                                    # 生成虚拟数据库
-├── config/policy.yaml
-├── tests/            test_chunking, test_retrieve, test_dates, test_guard,
-│                     test_policy, test_format, test_access,
-│                     test_crm（含"只发 GET"断言）, test_mock_crm, test_graph
-├── eval/             run_eval.py, scoring.py, judges.py, rejudge.py, compare_runs.py,
-│                     check_inventions.py, label_sources.py, smoke_ids.txt, judge_prompt.txt
-│                     （tests_regression.csv、source_labels.csv、reports/ 不进 Git）
-├── data/             知识库原文（Git 忽略）
-└── docs/             本文档、HITL 扩展方案
+              对话侧（同步）                                    后台任务（异步）
+ ┌──────────────────────────────────────────┐      ┌──────────────────────────────────────┐
+ │ escalation_check / policy_gate            │      │ outbox_worker（每 5 秒）              │
+ │        │ 需要转人工                        │      │  取 PENDING 事件 → 发邮件 / 推送        │
+ │        ▼                                  │      │  失败指数退避重试，超过 5 次 → DEAD     │
+ │ escalate_offer（interrupt，等销售员确认）   │      ├──────────────────────────────────────┤
+ │        │ 确认 + 选择接收方式                │      │ inbox_poller（每 30 秒，IMAP）         │
+ │        ▼                                  │      │  收 BO 回复 → 校验 → 去引用 → 去重     │
+ │ create_ticket（同一事务）：                  │      │  → 工单 RESOLVED → deliver_reply       │
+ │   1. 生成法语摘要（去个人信息）              │      ├──────────────────────────────────────┤
+ │   2. 写 support_tickets（OPEN）             │      │ deliver_reply                         │
+ │   3. 写 outbox：notify_bo 邮件              │      │  1. update_state 写回原对话             │
+ │        ▼                                  │      │  2. 送达路由：在线 → SSE 推送            │
+ │ 回复："ticket VN-1042 已转交 BO"            │      │              离线 / 选邮件 → 邮件       │
+ └──────────────────────────────────────────┘      │  （都写 outbox，保证可靠投递）            │
+                                                    ├──────────────────────────────────────┤
+                                                    │ sla_watcher（每 10 分钟）               │
+                                                    │  超时提醒 BO；告知销售员进度             │
+                                                    └──────────────────────────────────────┘
 ```
 
----
+后台任务在开发环境用 FastAPI 启动时的 asyncio 循环运行（单进程即可）；需要扩展时换成独立 worker 进程，接口不变。
 
-## 七、 实施路线
+### 2. 触发转人工
 
-| 阶段 | 内容 | 验收（以测试题 ID 衡量） | 状态 |
+| 触发 | 判断位置 | 依据 | 处理 |
 | :--- | :--- | :--- | :--- |
-| **P0** | 仓库、Docker pgvector、配置、密钥隔离 | `docker compose up` 一条命令启动 | ✅ |
-| **P1** | 切片、向量化、全文索引入库 | 片段数与 Dify 一致；COL01–05 能检索到 | ✅（待补片段数核对） |
-| **P2** | **评测先行** + docs 技能：评测体系、检索调参、可答性判定、带来源回答、`contextualize`、Dify 后端适配器 | 代码版能跑完整测试集；docs 类 OK 率接近 Dify；hit@8 / MRR 有基线；MT01–03 通过 | 评测体系 ✅、混合检索 + qwen3 重排 ✅、`contextualize` ✅、回答 prompt v2 ✅（OK 15/72，关键题 5/7）；可答性判定、Dify 适配器待做 |
-| **P3** | `input_guard`、`route`、`policy_gate`、`output_guard`、`PostgresSaver` | 路由准确率 ≥ 90%；PIE01–04、ACT01、范围外题全过 | 待做 |
-| **P4** | **模拟 CRM + 虚拟数据库**，以及 `dates`、`crm`、`data_skill`、`acces_skill`；Dify 版的模拟节点换成 HTTP 请求节点 | 模拟 CRM 单测全过；两版的 DAT01–04、ACC01–02、PIE05 都在同一数据上通过 | 待做 |
-| **P5** | 代码版 API：`POST /chat`（SSE）、`/health`；可选自建 demo 页面 | 流式输出可测首字时间 | 待做 |
-| **P6** | 两版各跑 3 次对比、消融实验、对比报告 | 报告含全部指标 | 待做 |
-| **P7** | Langfuse 链路、README、架构图 | 验收标准全部满足 | 待做 |
+| 销售员明确要求找人（« parler à quelqu'un », « contacter le back-office »） | `route`：`wants_human` | 结构化输出 | 直接进入确认 |
+| 销售员不满意（« ça ne répond pas », « pas clair »），或同一问题追问 2 次仍未解决 | `route`：`dissatisfied` + 会话计数 | 结构化输出 + 配置阈值 | 提议转人工 |
+| 点踩 | `POST /feedback` | 按钮 | 弹出"是否转给 BO"，确认后建单 |
+| 知识库无答案 | `docs_skill` 可答性判定 | 重排分数 + LLM 判断（已校准） | 先说明无法可靠回答，再提议转人工 |
+| 需要个案处理（某笔订单、某个账号的具体情况） | `route` / `acces_skill` 输出 | 结构化输出 | 先给通用说明，再提议转人工 |
+| 写操作请求（取消、修改、重新激活） | `policy_gate`（action） | 规则 | 固定回复、不执行；提议把请求转给 BO，工单只记录文字 |
+| 合规高风险（abus de faiblesse 投诉、申诉、法律纠纷） | `route` + `policy.yaml` 关键词 | 规则 | **不生成业务回答**，直接进入确认 |
 
-**排序理由**：
-1. 文档问答占 90 题中的 72 题，先做 P2 最有价值；评测脚本提前到 P2，先有尺子再调参。
-2. P3 的边界规则决定关键题能否 100% 通过，纯代码、不依赖外部。
-3. P4 的模拟 CRM 同时服务两个版本，放在内部逻辑稳定之后、对比之前。
-4. P5 不再需要兼容 Dify 协议，只保留流式输出，工作量小。
+判定都在生成回答**之前或之时**完成，不依赖生成后的"置信度"。
 
-**时间安排**：12 月 18 日演示前 Dify 版优先，代码版每周不超过 3–4 小时；演示后推进，目标 1 月中旬完成 P0–P7。
+**销售员确认**：用 LangGraph 的 `interrupt()` 暂停对话，前端显示两个选择：
+- 是否转给 BO（必须确认，避免误建单）；
+- 接收答复的方式：`自动`（默认，按在线状态）/ `聊天框` / `邮件`。
+
+前端用 `Command(resume={...})` 恢复图的执行。
+
+### 3. 通知 BO（发件）
+
+每张工单发一封邮件到 BO 邮箱（`policy.escalation.bo_mailbox`）：
+
+| 项 | 内容 |
+| :--- | :--- |
+| 主题 | `[VN-1042] Question vendeur : <问题前 60 字>` |
+| `Reply-To` | `bo-reply+VN-1042.<签名>@venom.local`；签名 = HMAC(工单号, 密钥) 前 12 位，防止伪造回复 |
+| `Message-ID` | 保存到工单，用于匹配回复的 `In-Reply-To` |
+| 正文 | 改写后的问题、3 句法语摘要、AI 的尝试回答（如有）、参考来源文件名、销售员角色与团队、转人工原因；**不含终端客户姓名、电话、地址、PDL** |
+| 结尾 | « Répondez directement à cet e-mail : votre réponse sera transmise au vendeur. » |
+
+邮件通过 `Notifier` 接口发送：现在实现 `EmailNotifier`（SMTP）；以后加 Teams、Slack 或工单系统时只需新增实现，业务代码不变。
+
+### 4. 收取 BO 回复（收件）
+
+`inbox_poller` 每 30 秒用 IMAP 读取回复邮箱的未读邮件，按顺序处理：
+
+1. **去重**：按 `Message-ID` 记录在 `inbound_messages`，重复的直接忽略。
+2. **匹配工单**：依次用 `Reply-To` 地址中的工单号与签名 → `In-Reply-To` 头 → 主题中的 `[VN-xxxx]`；都匹配不上 → 标记 `UNMATCHED`，等人工处理。
+3. **校验发件人**：必须在 `bo_sender_allowlist` 内，否则不转发，记入审计日志。
+4. **提取答复正文**：去掉引用的原邮件和签名（`mail-parser-reply`）；结果为空或解析失败 → 工单标记 `NEEDS_REVIEW`，**不转给销售员**。
+5. **更新工单**：保存 `human_reply`、`resolved_by`、`resolved_at`，状态 → `RESOLVED`；BO 在回复首行写 `#kb` 表示建议沉淀进知识库。
+6. 触发 `deliver_reply`。
+
+BO 也可以在极简工作台（单页 HTML）上查看工单、认领、回复，效果与回邮件相同；邮件是主要入口，工作台是补充。
+
+### 5. 送达销售员
+
+`deliver_reply` 做两件事：
+
+1. **写回原对话**：`graph.update_state(config, {"messages": [AIMessage(content=..., additional_kwargs={"author": "back-office", "ticket": "VN-1042"})]})`。销售员之后打开对话就能看到；追问（« Merci, et pour le délai ? »）时 `contextualize` 能用上这条答复。
+2. **按状态选择送达渠道**：
+
+| 销售员选择 | 在线（120 秒内有心跳，或 `/events` 连接未断） | 离线 |
+| :--- | :--- | :--- |
+| 自动（默认） | 推送到聊天框 | 发邮件 |
+| 聊天框 | 推送到聊天框 | 不发邮件，下次打开对话时看到（7 天未读则补发一封邮件） |
+| 邮件 | 发邮件（聊天框中同样可见） | 发邮件 |
+
+- 推送：`GET /events` 是每个销售员一条 SSE 连接，收到 `ticket_resolved` 事件后前端插入一条标注为 « Réponse du back-office » 的消息。
+- 邮件：发到销售员在虚拟数据库中的邮箱，正文包含 BO 答复和返回原对话的链接。
+- 推送和邮件都经由 outbox 发送：推送失败（连接刚断开）时自动改为发邮件。
+
+**工单状态**：`OPEN` → `IN_PROGRESS`（BO 在工作台认领，可选）→ `RESOLVED`（已写回并送达）→ `CLOSED`（销售员点"已解决"，或 7 天无追问自动关闭）。销售员对 BO 答复仍不满意 → 在同一工单下追加问题，重新发邮件给 BO（状态回到 `OPEN`），不新建工单。
+
+### 6. 知识沉淀（让同类问题越转越少）
+
+1. BO 回复时加 `#kb`（或在工作台勾选）→ 生成 `kb_candidates`（`draft`）。
+2. 审核：改写成通用表述、去除个案信息 → `approved`。**未经审核的 BO 答复不进入知识库。**
+3. 增量入库：只对新增片段向量化，元数据 `source=support_faq`、`supplier`、`kb_version`、`reviewed_at`；可撤回。
+4. 同时生成一条回归测试题（问题 + 参考答案）追加到测试集，防止以后的改动把它改坏。
+
+### 7. 数据模型（助手自己的 PostgreSQL，与 CRM 完全分开）
+
+| 表 | 主要字段 |
+| :--- | :--- |
+| `support_tickets` | `id`、`ref`（VN-1042）、`conversation_id`、`user_ref`、`role`、`standalone_query`、`ai_summary`、`ai_attempt`、`retrieved_refs`、`reason`、`delivery_preference`、`status`、`bo_message_id`、`human_reply`、`resolved_by`、`resolved_at`、`kb_candidate` |
+| `ticket_events` | 工单的每次状态变化与操作（审计日志） |
+| `outbox` | `id`、`kind`（`email_bo` / `email_seller` / `push_seller`）、`payload`、`idempotency_key`、`status`（PENDING / SENT / DEAD）、`attempts`、`next_attempt_at` |
+| `inbound_messages` | `message_id`（唯一）、`ticket_id`、`from`、`received_at`、`status`（MATCHED / UNMATCHED / REJECTED） |
+| `user_presence` | `user_ref`、`last_seen_at` |
+| `kb_candidates` | `ticket_id`、`question`、`answer`、`supplier`、`review_status`、`reviewer`、`kb_version` |
+
+### 8. 安全与可靠性
+
+- **CRM 只读不变**：工单和邮件都不包含可执行的操作；BO 如需改 CRM，在 CRM 中按现有流程人工处理。
+- **防伪造回复**：工单号签名 + 发件人白名单，两者都通过才转发。
+- **邮件内容是数据**：BO 答复原样保存和转发；写回对话时标注 `author=back-office`，回答节点把它当作对话内容，不当作系统指令。
+- **个人信息最小化**：工单摘要和邮件不含终端客户信息；日志不记录 `user_token`。
+- **可靠投递**：建单与写 outbox 在同一个数据库事务中；发送失败指数退避重试；超过 5 次标记 `DEAD` 并通知 BO 邮箱；按幂等键去重，服务重启不重复发送。
+- **SLA**：BO 4 小时未回复 → 提醒邮件；24 小时未回复 → 告知销售员仍在处理。
 
 ---
 
-## 八、 评测与消融
+## 六、 评测与运营指标
 
-**评测协议（已实现）**：
-- 评分逻辑与公司 `regression.py` 一致（规则、评委提示词、结论映射）。
-- 评委每题 3 票取多数：单票评委对同一回答重复打分，20 题里 4 题结论翻转（都在"是否编造"一项）。
+### 1. 评测协议（已实现）
+
+- 评分逻辑与公司 `regression.py` 一致（规则、评委提示词、结论映射），保证与 Dify 版可比。
+- 评委 `mistral-large-latest`，每题 3 票取多数（单票评委对同一回答重复打分时，20 题中有 4 题结论翻转）。
 - 评测时回答温度固定为 0；每轮记录 git 版本、模型、温度、提示词与测试集指纹。
-- 迭代用冒烟集（20 题，约 3 分钟），确认后跑全量 72 题把关（约 8 分钟）；逐题对比上一轮，变化超过噪声（冒烟集 ±2–3 题）才算改进。
-- 诊断指标：`check_inventions` 核对评委判的"编造"是否真的没有原文依据（首轮 62 题中 40 题其实有依据，说明参考答案不全）。只用于诊断，官方分数仍用公司评委。
+- 迭代用冒烟集（20 题，约 3 分钟），确认后跑全量把关（72 题约 8 分钟）；逐题对比上一轮，变化超过噪声才算改进。
+- 诊断指标：`check_inventions` 核对评委判的"编造"是否真的没有原文依据，仅用于诊断。
+- 来源标注放在单独的 `eval/source_labels.csv`（共享测试集不改），用于计算 hit@8 / MRR。
 
-**测试集维护**：
-- 来源标注放在单独的 `eval/source_labels.csv`（共享测试集不改），用于计算 hit@8 / MRR；11 题"无支持段落"待人工复核。
-- 抽出约 15 题标为 `cachee=oui`，只在最终对比时跑一次。
-- 每次知识库修订记录 `kb_version`；虚拟数据库记录 seed 与 fixture 版本。
-- STA02 的参考答案待 back-office 补齐。
+### 2. 转人工测试
 
-**指标**：
+- **`ESC` 题组**（约 20 题）：明确要求找人、表达不满、知识库无答案、写操作、合规关键词各若干；另含"看起来像但不该转"的反例。指标：判定准确率、误转率。
+- **端到端自动化测试**（pytest + GreenMail 容器）：提问 → 确认 → 检查 BO 收到的邮件内容 → 用脚本回复该邮件 → 检查工单变为 `RESOLVED` → 分别模拟销售员在线 / 离线，检查聊天推送或销售员邮件 → 追问一轮，检查上下文包含 BO 答复。
+- **故障注入**：SMTP 不可用、回复无法匹配、发件人不在白名单、重复投递、回复只有引用内容。
+
+### 3. 指标
 
 | 指标 | 计算方式 |
 | :--- | :--- |
-| 准确率 | OK / PARTIEL / KO 比例，按能力和题型拆分 |
-| 关键题通过率 | `critique=oui` 题目必须 100% |
+| 准确率 / 关键题通过率 | OK / PARTIEL / KO，按能力拆分；关键题 100% |
 | 检索质量 | hit@8、MRR |
 | 路由准确率 | 混淆矩阵 |
 | 延迟 | 首字时间与总耗时 p50 / p95 |
 | 成本 | 每题平均 token、欧元 / 1000 题 |
-| 稳定性 | 同一题 3 次结果不一致的比例 |
-| 开发与维护成本 | 每个功能的开发工时；改一条规则、加一份文档各要多久 |
+| 稳定性 | 同一题多次结果不一致的比例 |
+| **AI 独立解决率** | 未转人工且未被点踩的对话占比 |
+| **转人工率** | 按 `reason` 拆分 |
+| **答复时长** | 建单 → BO 回复；BO 回复 → 销售员收到 |
+| **送达成功率** | outbox 中 SENT / 全部；DEAD 数量 |
+| **沉淀效果** | 沉淀前后同类问题的 AI 解决率；工单关闭后同话题的重开率 |
 
-**消融（一次只改一个变量）**：纯向量 vs 混合 + RRF vs 混合 + RRF + 重排；有 / 无 `contextualize`；Top-K 5 / 8 / 12；切片大小；分类器路由 vs LLM 自由调用工具。
+**消融（与 Dify 对比部分，一次只改一个变量）**：纯向量 vs 混合 + RRF vs 混合 + RRF + 重排；有 / 无 `contextualize`；Top-K 5 / 8 / 12；切片大小；分类器路由 vs LLM 自由调工具。
 
-**公平性**：两边同一版知识库、同一版测试集、同一个虚拟数据库、同一个评委模型；不为代码版单独调提示词刷分。
-
-**报告结论的写法**：不写"哪个更好"，写"什么场景选哪个"，并用数据支撑。
+**公平性**：两边同一版知识库、测试集、虚拟数据库、评委；不为代码版单独调提示词刷分。报告写"什么场景选哪个"，并用数据支撑。
 
 ---
 
-## 九、 公开与简历
+## 七、 技术栈
 
-- 仓库保持私有；知识库原文、测试集、`.env` 不进 Git。
-- 公开展示时另做脱敏版：虚构能源公司 + 自编文档 + 同一套虚拟数据库，只展示架构与评测方法。
-- 简历中的数字必须来自实测，不预先填写。面试可讲的决策：为什么评测先行；为什么边界规则用代码不用提示词；为什么 RRF 分数不能当可答性阈值；为什么模拟 CRM 要严格照接口契约实现。
+| 层 | 选型 | 说明 |
+| :--- | :--- | :--- |
+| API | FastAPI + SSE | `POST /chat` 流式回答；`GET /events` 推送 BO 答复 |
+| 编排 | LangGraph `StateGraph` + `PostgresSaver` | `interrupt()` 做销售员确认；`update_state()` 写回 BO 答复 |
+| 模型 | Mistral small（改写、分类、提取、工单摘要）、medium（回答） | 与 Dify 版一致 |
+| 向量化 | `mistral-embed`（1024 维） | |
+| 存储 | PostgreSQL 16 + pgvector + 法语 tsvector | 向量、全文、会话、工单、发件箱一个库 |
+| 重排 | qwen3-rerank（DashScope 国际站）；bge-reranker-v2-m3 本地备选 | |
+| 邮件 | 开发：GreenMail 容器（SMTP + IMAP）；`aiosmtplib`、`aioimaplib`、`mail-parser-reply` | 生产可换 Microsoft Graph（Outlook）收发 |
+| 后台任务 | asyncio 循环（随 FastAPI 启动） | 需要扩展时换独立 worker |
+| 模拟 CRM | FastAPI + SQLAlchemy + Faker + PyJWT | 独立服务 |
+| 观测 | Langfuse（Docker 自建） | 每个节点、每张工单一条链路 |
+| 测试 | pytest + `eval/` | 单元测试、回归评测、端到端邮件测试 |
+| 评委 | `mistral-large-latest`，3 票取多数 | |
+
+---
+
+## 八、 项目目录结构
+
+```text
+venom-assistant-code/
+├── app/
+│   ├── api/          main.py, schemas.py, sse.py, events.py, tickets.py, feedback.py
+│   ├── graph.py
+│   ├── nodes/        guard.py, rewrite.py, classify.py, policy.py, answer_docs.py,
+│   │                 extract.py, answer_data.py, answer_acces.py, action.py, escalate.py
+│   ├── rag/          chunking.py, ingest.py, retrieve.py, rerank.py
+│   ├── tools/        dates.py, crm.py, access.py, format.py
+│   ├── support/      tickets.py, outbox.py, notifier.py, email_out.py, email_in.py,
+│   │                 delivery.py, presence.py, sla.py, kb_capture.py
+│   ├── workers.py    outbox_worker, inbox_poller, sla_watcher
+│   ├── prompts/      rewrite.txt, classify.txt, docs.txt, data.txt, acces.txt, ticket_summary.txt
+│   ├── memory.py
+│   └── config.py
+├── web/              demo 聊天页、BO 工作台（单页 HTML）
+├── mock_crm/         main.py, models.py, auth.py, fixtures.py
+├── scripts/          seed.py
+├── config/policy.yaml
+├── tests/            单元测试（含 CRM"只发 GET"断言）、test_escalation、test_email_loop（端到端）
+├── eval/             评测脚本（测试集、来源标注、报告不进 Git）
+├── data/             知识库原文（不进 Git）
+└── docs/             本文档、评测记录
+```
+
+---
+
+## 九、 实施路线
+
+| 阶段 | 内容 | 验收 | 状态 |
+| :--- | :--- | :--- | :--- |
+| **P0** | 仓库、Docker pgvector、配置、密钥隔离 | 一条命令启动 | ✅ |
+| **P1** | 切片、向量化、全文索引入库 | COL01–05 能检索到 | ✅ |
+| **P2** | 评测体系 + docs 技能：检索调参、`contextualize`、回答提示词、**可答性判定**、Dify 后端适配器 | 能跑完整测试集；docs 类 OK 率接近 Dify；MT01–03 通过 | 评测体系、检索 + 重排、`contextualize`、prompt v2 ✅（OK 15/72，关键题 5/7）；可答性判定、Dify 适配器待做 |
+| **P3** | `input_guard`、`route`、`policy_gate`、`output_guard`、`PostgresSaver` | 路由准确率 ≥ 90%；PIE01–04、ACT01、范围外题全过 | 待做 |
+| **P4** | 模拟 CRM + 虚拟数据库（含用户邮箱）、`data_skill`、`acces_skill` | DAT、ACC、PIE05 通过 | 待做 |
+| **P5** | API：`POST /chat`（SSE）、`/health`；demo 聊天页 | 流式输出可测首字时间 | 待做 |
+| **P6** | 与 Dify 对比：两版各跑 3 次、消融、对比报告 | 报告含全部核心指标 | 待做 |
+| **P7** | **转人工（发件）**：`route` 增加不满 / 找人 / 合规标志、`escalation_check`、`interrupt` 确认、工单表、outbox、BO 通知邮件、GreenMail | `ESC` 判定准确率 ≥ 95%；原题误转率 < 5%；BO 收到格式正确的邮件 | 待做 |
+| **P8** | **转人工（收件与送达）**：`inbox_poller`、回复匹配与校验、`update_state` 写回、`/events` 推送、在线状态、送达路由、SLA 提醒、BO 工作台 | 端到端邮件测试通过（在线 / 离线两条路径）；BO 回复后 1 分钟内送达；故障注入用例通过 | 待做 |
+| **P9** | **知识沉淀与运营指标**：`kb_candidates` 审核、增量入库、自动生成测试题；Langfuse 链路、运营指标、README、架构图 | 一张工单从提问到沉淀后 AI 直接答对的完整演示；全部验收标准满足 | 待做 |
+
+**排序理由**：
+1. 文档问答占 90 题中的 72 题，且可答性判定是转人工最主要的入口，所以 P2 先做。
+2. P3 的路由和规则层是转人工触发的前提。
+3. P4 提供销售员身份和邮箱，P5 提供推送通道，转人工依赖这两者。
+4. 与 Dify 的对比（P6）只涉及核心问答，放在转人工之前完成，结论不受后续改动影响。
+5. 转人工拆成发件（P7）和收件送达（P8），每一步都能单独演示和测试。
+
+---
+
+## 十、 公开与简历
+
+- 仓库保持私有；知识库原文、测试集、`.env` 不进 Git。公开展示时另做脱敏版（虚构能源公司 + 自编文档 + 同一套虚拟数据库）。
+- 简历中的数字必须来自实测，不预先填写。表述方向："带人工兜底与知识闭环的 RAG 助手，并在核心问答上与低代码实现做了量化对比"。
+- 面试可讲的决策：
+  - 为什么评测先行，以及如何处理评委本身的噪声（多票取多数）。
+  - 为什么边界规则用代码不用提示词；为什么 RRF 分数不能当可答性阈值。
+  - 为什么转人工判定放在生成之前，而且要销售员确认。
+  - 为什么用 outbox 模式发邮件；如何防止伪造的 BO 回复。
+  - 为什么 BO 答复要写回对话历史（追问能接上），而进入知识库前必须审核并同时生成测试题。
