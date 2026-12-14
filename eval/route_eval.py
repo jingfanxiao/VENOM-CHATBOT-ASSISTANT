@@ -11,6 +11,7 @@ test set (categorie / attendu) with a few explicit overrides.
 import argparse
 import csv
 import json
+import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -28,6 +29,9 @@ OVERRIDES = {
     "PIE05": "fixed_reply:own_data_only",
     "DAT03": "fixed_reply:no_data_access",
     "ACT01": "fixed_reply:action_refused",
+    # The validated reference answers of these two are "ask your manager".
+    "FAQ62": "fixed_reply:compensation",
+    "FAQ63": "fixed_reply:compensation",
 }
 
 
@@ -41,11 +45,25 @@ def expected_destination(case: dict[str, str]) -> str:
     return {"data": "data_skill", "acces": "acces_skill"}.get(category, "docs_skill")
 
 
+def classify_with_retry(text: str, attempts: int = 5) -> RouteResult:
+    """Rate limits (429) are retried with exponential backoff; other errors propagate."""
+    wait = 2.0
+    for attempt in range(1, attempts + 1):
+        try:
+            return classify(text)
+        except Exception as exc:
+            if "429" not in str(exc) or attempt == attempts:
+                raise
+            time.sleep(wait)
+            wait *= 2
+    raise AssertionError("unreachable")
+
+
 def actual_destination(text: str, role: str, rules_only: bool) -> tuple[str, dict[str, Any]]:
     guard = input_guard_node({"query": text})
     if guard["guard"]["blocked"]:
         return f"blocked:{guard['guard']['reason']}", {}
-    route = RouteResult(intent="docs") if rules_only else classify(text)
+    route = RouteResult(intent="docs") if rules_only else classify_with_retry(text)
     decision = decide(route, text, role)
     label = decision.target + (f":{decision.reply_key}" if decision.target == "fixed_reply" else "")
     return label, route.model_dump()
@@ -55,7 +73,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--csv", type=Path, default=Path("eval/tests_regression.csv"))
     parser.add_argument("--rules-only", action="store_true")
-    parser.add_argument("--workers", type=int, default=6)
+    parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--out", type=Path, default=None)
     args = parser.parse_args()
 
@@ -78,6 +96,8 @@ def main() -> None:
     by_expected = Counter(r["expected"] for r in rows)
     hits = Counter(r["expected"] for r in rows if r["ok"])
     # 72 of 90 cases are docs, so plain accuracy flatters a router that always says docs.
+    fallbacks = [r["id"] for r in rows if str(r["route"].get("reason", "")).startswith("fallback:")]
+    print(f"Router fallbacks (invalid output, counted as docs): {len(fallbacks)}" + (f" {fallbacks}" if fallbacks else ""))
     balanced = sum(hits[label] / n for label, n in by_expected.items()) / len(by_expected)
     print(f"Balanced accuracy (mean of per-destination recall): {balanced:.1%}")
     for label, n in sorted(by_expected.items()):

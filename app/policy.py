@@ -53,6 +53,12 @@ def compliance_keywords_found(text: str, policy: dict[str, Any] | None = None) -
     return [k for k in policy["escalation"]["compliance_keywords"] if fold(k) in folded]
 
 
+def has_action_verb(text: str, policy: dict[str, Any] | None = None) -> bool:
+    policy = policy or load_policy()
+    folded = fold(text)
+    return any(re.search(rf"(?<![a-z]){re.escape(v)}", folded) for v in policy["action_verbs"])
+
+
 def fixed_reply(key: str, **values: str) -> str:
     template = load_policy()["fixed_replies"][key]
     return " ".join(template.split()).format(**values)
@@ -94,8 +100,9 @@ def decide(route: RouteResult, text: str, role: str, policy: dict[str, Any] | No
     if route.asks_compensation:
         return Decision("fixed_reply", "compensation", reason="compensation")
 
-    # 3. Write actions are never executed (the CRM API is read-only).
-    if route.intent == "action":
+    # 3. Write actions are never executed (the CRM API is read-only). The router must be
+    #    backed by an operation verb, otherwise the question goes to the knowledge base.
+    if route.intent == "action" and has_action_verb(text, policy):
         return Decision("fixed_reply", "action_refused", reason="write_action")
 
     # 4. Other suppliers: only when ENGIE is not also named (FAQ03 names both).

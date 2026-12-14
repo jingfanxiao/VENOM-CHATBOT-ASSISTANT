@@ -1,6 +1,7 @@
 """Contextualization node: rewrites follow-up queries into standalone questions."""
 
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,7 @@ from pydantic import BaseModel, Field
 from app.config import get_settings
 from app.llm import message_text
 
+logger = logging.getLogger(__name__)
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "rewrite.txt"
 _mistral_client: Mistral | None = None
 
@@ -80,11 +82,15 @@ def contextualize_query(
 
 def rewrite_node(state: dict[str, Any]) -> dict[str, Any]:
     """LangGraph node wrapper for query contextualization."""
-    result = contextualize_query(
-        query=state["query"],
-        history=state.get("messages", []),
-        last_standalone_query=state.get("last_standalone_query"),
-    )
+    try:
+        result = contextualize_query(
+            query=state["query"],
+            history=state.get("messages", []),
+            last_standalone_query=state.get("last_standalone_query"),
+        )
+    except Exception as exc:  # noqa: BLE001 - provider down: use the message as typed
+        logger.warning("contextualize unavailable: %s", str(exc)[:200])
+        result = RewriteResult(standalone_query=state["query"], is_followup=False)
     return {
         "standalone_query": result.standalone_query,
         "is_followup": result.is_followup,

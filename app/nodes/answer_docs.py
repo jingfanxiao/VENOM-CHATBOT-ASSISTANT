@@ -1,5 +1,6 @@
 """Docs skill node: hybrid retrieval, answerability check, and grounded French generation."""
 
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -8,10 +9,12 @@ from mistralai.client import Mistral
 
 from app.config import get_settings
 from app.llm import message_text
+from app.policy import fixed_reply
 from app.rag.grounding import verify
 from app.rag.rerank import RetrievedDocument
 from app.rag.retrieve import HybridRetriever
 
+logger = logging.getLogger(__name__)
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "docs.txt"
 UNANSWERABLE_REPLY = (
     "Je ne dispose pas de cette information dans la base de connaissances. "
@@ -142,7 +145,12 @@ def answer_docs_node(state: dict[str, Any]) -> dict[str, Any]:
     """LangGraph node wrapper for the docs skill. History is appended by output_guard."""
     effective_query = state.get("standalone_query") or state["query"]
     top_k = int(state.get("top_k", int(os.getenv("RETRIEVAL_TOP_K", "8"))))
-    res = answer_docs(query=effective_query, top_k=top_k)
+    try:
+        res = answer_docs(query=effective_query, top_k=top_k)
+    except Exception as exc:  # noqa: BLE001 - provider or database down: tell the seller, do not crash
+        logger.warning("docs skill unavailable: %s", str(exc)[:200])
+        return {"answer": fixed_reply("service_unavailable"), "answer_status": "error",
+                "evidence": [], "retrieved_docs": []}
     return {
         "answer": res["answer"],
         "answer_status": res["status"],

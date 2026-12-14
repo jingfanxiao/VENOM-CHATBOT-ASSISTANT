@@ -35,6 +35,27 @@ KO 43, no regression; critical 3/4 in both.
 Prompt v2 vs baseline: 13 improved, 1 regressed (FAQ64: now says the information is
 not covered although it is), 58 unchanged.
 
+Rerun of the 5 cases lost to HTTP 402 (run 114628): STA01 OK, MT02 PARTIEL, MT01 / MT03 / STA02 KO
+(STA02 misses the manager / back-office mention required by its rules).
+
+## Routing (P3, `python -m eval.route_eval`, 90 cases, guard + router + policy only)
+
+| Run | Change | Accuracy | Balanced | docs recall | Fallbacks |
+|---|---|---|---|---|---|
+| rules only | no LLM, router = docs | 81/90 | 33.3% | 72/72 | — |
+| router v1 | small model, json_object | 74/90 | 97.5% | 56/72 | 0 |
+| router v2 | contrasted intent definitions | 80/90 | 40.6% | 69/70 | **63** (reasoning written into `intent`) |
+| router v3 | strict JSON schema + `reason` field, fallbacks counted | 81/90 | 98.6% | 61/70 | 0 |
+| router v4 | action needs an operation verb (code); compensation back to amounts / scale | **82/90 (91.1%)** | 93.3% | 63/70 | 0 |
+
+FAQ62 and FAQ63 are labelled `compensation` (validated references: "ask your manager").
+Lessons: plain accuracy hides a router that always says docs (72/90 cases); a silent
+fallback hid 63 invalid outputs in v2, so fallbacks are now counted; the router's
+self-reported confidence was 0.95–1.0 on its errors and cannot be used as a threshold.
+Remaining misroutes are mostly docs → acces (FAQ01, 03, 18, 21, 66, COL04), low cost once
+the access skill exists (P4); FAQ58 → compensation is the costly one. Run-to-run variation
+at temperature 0 is about ±2 cases (ACC02 passed in v3, failed in v4).
+
 ## Findings
 
 - **Retrieval is not the bottleneck**: hit@8 = 0.984 on 61 labelled cases.

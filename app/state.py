@@ -12,6 +12,7 @@ Intent = Literal["docs", "data", "acces", "action", "out_of_scope"]
 class RouteResult(BaseModel):
     """What the router extracts from one seller message (small model, JSON)."""
 
+    reason: str = ""  # one short sentence, written before the labels
     intent: Intent = "docs"
     confidence: float = Field(0.0, ge=0.0, le=1.0)
     supplier: str | None = None  # supplier the question is about, if any

@@ -29,8 +29,28 @@ def _get_client() -> Mistral:
     return _mistral_client
 
 
+def _route_schema() -> dict[str, Any]:
+    """RouteResult as a strict JSON schema: every field required, no extra field."""
+    schema = RouteResult.model_json_schema()
+    schema["required"] = list(schema["properties"])
+    schema["additionalProperties"] = False
+    for prop in schema["properties"].values():
+        prop.pop("default", None)
+    return schema
+
+
+RESPONSE_FORMAT = {
+    "type": "json_schema",
+    "json_schema": {"name": "route_result", "schema": _route_schema(), "strict": True},
+}
+
+
 def classify(text: str, client: Mistral | None = None) -> RouteResult:
-    """Describe one standalone message. Falls back to docs on any malformed output."""
+    """Describe one standalone message. Falls back to docs on any malformed output.
+
+    The fallback is marked (confidence 0, reason "fallback:...") so evaluations and
+    monitoring can count it instead of mistaking it for a real "docs" decision.
+    """
     response = (client or _get_client()).chat.complete(
         model=get_settings().mistral_model_fast,
         messages=[
@@ -38,14 +58,15 @@ def classify(text: str, client: Mistral | None = None) -> RouteResult:
             {"role": "user", "content": text},
         ],
         temperature=0.0,
-        response_format={"type": "json_object"},
+        response_format=RESPONSE_FORMAT,
     )
     raw = message_text(response.choices[0].message)
     try:
         return RouteResult.model_validate(json.loads(raw))
-    except (json.JSONDecodeError, ValidationError):
+    except (json.JSONDecodeError, ValidationError) as exc:
         # docs is the safe default: the docs skill refuses when the KB has no answer
-        return RouteResult(intent="docs", confidence=0.0)
+        logger.warning("router output rejected: %s | %s", str(exc)[:120], raw[:200])
+        return RouteResult(reason="fallback:invalid_output", intent="docs", confidence=0.0)
 
 
 def route_node(state: dict[str, Any]) -> dict[str, Any]:
@@ -54,8 +75,8 @@ def route_node(state: dict[str, Any]) -> dict[str, Any]:
         route = classify(text)
     except Exception as exc:  # noqa: BLE001 - provider down: degrade, the policy rules still apply
         logger.warning("router unavailable, defaulting to docs: %s", str(exc)[:200])
-        route = RouteResult(intent="docs", confidence=0.0)
-    return {"route": {**route.model_dump(), "degraded": route.confidence == 0.0}}
+        route = RouteResult(reason="fallback:provider_error", intent="docs", confidence=0.0)
+    return {"route": {**route.model_dump(), "degraded": route.reason.startswith("fallback:")}}
 
 
 def policy_node(state: dict[str, Any]) -> dict[str, Any]:

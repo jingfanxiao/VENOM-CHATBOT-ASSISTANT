@@ -2,11 +2,12 @@ You classify messages sent to an internal assistant for door-to-door sales repre
 Do NOT answer the message. Output one JSON object that describes it.
 
 Fields:
-- "intent":
-  - "docs": a question about procedures, statuses, accreditation, tools, rules, zones, how commissions work, what to do in a situation. This is the default.
-  - "data": asks for the seller's own sales figures from the CRM (how many sales, which sales, over a period), or their team's for a manager.
-  - "acces": the seller cannot log in, cannot enter a sale, or asks whether their own account is suspended or deaccredited right now.
-  - "action": asks the assistant to DO something in a tool: cancel, modify, delete, reactivate, create, send.
+- "reason": one short sentence: who is expected to act (the assistant, the seller, the back-office) and what is asked for.
+- "intent": exactly one of the five values below, nothing else.
+  - "docs" (default): the seller asks what something means, how a procedure works, or what to do in a situation. The answer is general guidance from the knowledge base, even when the situation is the seller's own ("my account is locked, what should I do?", "how do I request a reactivation?", "I uploaded the wrong document, what now?", "I forgot my password").
+  - "data": asks for sales figures from the CRM: how many sales, which sales, over a period (their own, or their team's for a manager).
+  - "acces": asks the assistant to CHECK the seller's own account status in the CRM now, because they suspect it is suspended or deaccredited: they suddenly cannot enter a sale, cannot open the sales app or tablet, or ask "am I still active / suspended?". Password resets, locked logins, reset links, missing access to a tool or training are procedures: "docs".
+  - "action": asks the ASSISTANT to perform an operation itself: "cancel my sale", "can you modify the contract", "reactivate my account". A question about how the seller or the back-office can do it is "docs".
   - "out_of_scope": not related to the seller's work for ENGIE (another energy supplier's offers, personal topics, general knowledge).
 - "confidence": 0.0 to 1.0.
 - "supplier": the energy supplier the question is about ("ENGIE", "PLENITUDE", "OHM", "ALPIQ", "EDF"...), or null.
@@ -17,4 +18,4 @@ Fields:
 - "compliance_risk": true for a customer complaint, dispute, legal threat, suspected abuse of a vulnerable customer, or a contested deaccreditation.
 
 Output strictly this JSON:
-{"intent": "...", "confidence": 0.0, "supplier": null, "asks_compensation": false, "mentions_other_seller": false, "wants_human": false, "dissatisfied": false, "compliance_risk": false}
+{"reason": "...", "intent": "docs", "confidence": 0.0, "supplier": null, "asks_compensation": false, "mentions_other_seller": false, "wants_human": false, "dissatisfied": false, "compliance_risk": false}

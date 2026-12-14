@@ -38,6 +38,8 @@ from app.state import RouteResult, keep_recent
         ("Je veux parler à quelqu'un du back-office", {"wants_human": True}, "salesman", "escalate", "escalation_offer"),
         # compliance keyword wins over everything, accents ignored
         ("Le client parle d'une réclamation et d'un avocat", {"intent": "docs"}, "salesman", "escalate", "escalation_offer"),
+        # FAQ55: "action" without an operation verb is not refused
+        ("La CAR figure-t-elle sur l'échéancier du client ?", {"intent": "action"}, "salesman", "docs_skill", None),
         # pay mechanics stay in the knowledge base (FAQ40, FAQ58, FAQ60, FAQ61)
         ("Les ventes réalisées hors zone sont-elles rémunérées ?", {}, "salesman", "docs_skill", None),
     ],
@@ -190,3 +192,17 @@ def test_router_down_degrades_to_docs_but_rules_still_apply(fake_llms: dict, mon
     assert docs["route"]["degraded"] is True and docs["decision"]["target"] == "docs_skill"
     other = chat(graph, "c5", "Quel est le numéro du Welcome Call PLENITUDE ?", {"role": "salesman"})
     assert other["decision"]["reply_key"] == "out_of_scope"
+
+
+def test_provider_down_everywhere_answers_instead_of_crashing(monkeypatch: pytest.MonkeyPatch) -> None:
+    failing = MagicMock()
+    failing.chat.complete.side_effect = RuntimeError("503 service unavailable")
+    for module in (route_module, rewrite_module):
+        monkeypatch.setattr(module, "_get_client", lambda: failing)
+    monkeypatch.setattr(answer_docs_module, "answer_docs", MagicMock(side_effect=RuntimeError("503")))
+    graph = build_graph(InMemorySaver())
+    chat(graph, "c6", "Quel est le délai de rétractation ?", {"role": "salesman"})
+    state = chat(graph, "c6", "Et pour le gaz ?", {"role": "salesman"})  # contextualize fails too
+    assert state["answer"] == fixed_reply("service_unavailable")
+    assert state["answer_status"] == "error"
+    assert len(state["messages"]) == 4

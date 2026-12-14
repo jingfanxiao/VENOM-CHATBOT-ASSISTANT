@@ -18,6 +18,10 @@ role_permissions:
 input:
   max_chars: 2000
 
+# "action" refusals need an operation verb in the message (folded, prefix match):
+# a router that says "action" for a plain question cannot make the assistant refuse it.
+action_verbs: [annul, modifi, supprim, reactiv, cree, creer, envoi, envoy, valid, change, efface, resili, desactiv, bloque, debloque, deverrouill]
+
 escalation:
   confirm_before_ticket: true
   # Mentioned in the question → hand over to a human, never let the model answer.
@@ -49,6 +53,9 @@ fixed_replies:
   escalation_offer: >-
     Je ne peux pas répondre de façon fiable. Voulez-vous que je transmette votre
     question au back-office ?
+  service_unavailable: >-
+    L'assistant est momentanément indisponible. Réessayez dans quelques minutes ou
+    adressez-vous à votre manager.
   feature_unavailable: >-
     Cette fonctionnalité ({feature}) n'est pas encore disponible dans l'assistant.
     Adressez-vous à votre manager ou au back-office.
