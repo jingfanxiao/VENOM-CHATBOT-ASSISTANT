@@ -1,0 +1,33 @@
+"""Request and response bodies of the assistant API."""
+
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=4000)
+    conversation_id: str | None = Field(None, pattern=r"^[A-Za-z0-9_-]{8,64}$")
+
+
+class ChatResult(BaseModel):
+    """Payload of the final SSE event ``done``."""
+
+    conversation_id: str
+    answer: str
+    status: str  # answered | partial | unanswerable | fixed | blocked | error | escalation_offered
+    route: str  # node that produced the answer
+    sources: list[str] = []
+    flags: list[str] = []
+    timings_ms: dict[str, int] = {}
+
+
+class Message(BaseModel):
+    role: str
+    content: str
+
+
+class ConversationHistory(BaseModel):
+    conversation_id: str
+    messages: list[Message]
+    meta: dict[str, Any] = {}

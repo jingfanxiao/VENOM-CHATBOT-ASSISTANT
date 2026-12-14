@@ -1,0 +1,215 @@
+"""Assistant API.
+
+    uvicorn app.api.main:app --port 8000      (mock CRM on :8001)
+
+POST /chat                       one turn, streamed as Server-Sent Events
+GET  /conversations/{id}         history of one of the caller's conversations
+GET  /health                     database and CRM reachability
+POST /dev/login                  dev only: CRM token for a test user (demo page)
+GET  /                           demo chat page
+
+Streaming protocol (event: data):
+  meta    {"conversation_id"}                      immediately
+  status  {"step", "label"}                        when each graph node finishes
+  answer  {"text"}                                 pieces of the final, checked answer
+  done    ChatResult                               last event
+  error   {"message"}                              instead of done, on failure
+
+The answer is streamed only after output_guard has checked it. Token-by-token streaming
+from the model would show text that the grounding gate or the guard may still reject.
+"""
+
+import logging
+import time
+import uuid
+from collections.abc import Iterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Annotated, Any
+
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, StreamingResponse
+from sqlalchemy import create_engine, text
+
+from app.api.auth import Seller, current_seller
+from app.api.schemas import ChatRequest, ChatResult, ConversationHistory, Message
+from app.api.sse import chunks, sse
+from app.config import get_settings
+from app.graph import build_graph
+from app.policy import fixed_reply
+from app.state import ChatContext
+
+logger = logging.getLogger(__name__)
+WEB_DIR = Path(__file__).resolve().parent.parent.parent / "web"
+
+STEP_LABELS = {
+    "input_guard": "Vérification du message",
+    "contextualize": "Prise en compte de la conversation",
+    "route": "Analyse de la question",
+    "policy": "Application des règles",
+    "docs_skill": "Recherche dans la base de connaissances",
+    "data_skill": "Consultation du CRM",
+    "acces_skill": "Vérification de votre compte",
+    "fixed_reply": "Préparation de la réponse",
+    "escalate": "Préparation de la réponse",
+    "output_guard": "Contrôle de la réponse",
+}
+SKILL_NODES = ("docs_skill", "data_skill", "acces_skill", "fixed_reply", "escalate")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if not hasattr(app.state, "graph"):  # tests inject their own graph
+        from app.memory import get_checkpointer
+
+        app.state.graph = build_graph(get_checkpointer())
+    yield
+
+
+app = FastAPI(title="Venom AI Assistant", version="0.5", lifespan=lifespan)
+
+
+def get_graph(request: Request) -> Any:
+    return request.app.state.graph
+
+
+def _config(conversation_id: str) -> dict[str, Any]:
+    return {"configurable": {"thread_id": conversation_id}}
+
+
+def _owned_state(graph: Any, conversation_id: str, seller: Seller) -> dict[str, Any]:
+    """State of an existing conversation; 404 if it belongs to someone else.
+
+    404 rather than 403: a caller must not learn that another seller's conversation exists.
+    """
+    values = graph.get_state(_config(conversation_id)).values or {}
+    owner = (values.get("user") or {}).get("login")
+    if owner is not None and owner != seller.login:
+        raise HTTPException(status_code=404, detail="conversation not found")
+    return values
+
+
+def _sources(state: dict[str, Any]) -> list[str]:
+    """Files of the passages the answer actually quoted (verified evidence only)."""
+    docs = state.get("retrieved_docs") or []
+    files = []
+    for item in state.get("evidence") or []:
+        index = item.get("doc", 0) - 1
+        if 0 <= index < len(docs):
+            files.append(docs[index]["source_file"].split("/")[-1])
+    return list(dict.fromkeys(files))
+
+
+def run_turn(graph: Any, conversation_id: str, message: str, seller: Seller) -> Iterator[str]:
+    t0 = time.perf_counter()
+    timings: dict[str, int] = {}
+
+    def ms() -> int:
+        return int((time.perf_counter() - t0) * 1000)
+
+    yield sse("meta", {"conversation_id": conversation_id})
+    route = ""
+    try:
+        for update in graph.stream(
+            {"query": message, "user": {"login": seller.login, "role": seller.role}},
+            _config(conversation_id),
+            context=ChatContext(crm_token=seller.token),
+            stream_mode="updates",
+        ):
+            for node in update:
+                timings.setdefault("first_status", ms())
+                if node in SKILL_NODES:
+                    route = node
+                yield sse("status", {"step": node, "label": STEP_LABELS.get(node, node)})
+        state = graph.get_state(_config(conversation_id)).values
+    except Exception:  # never leak internals to the client (logged with the traceback)
+        logger.exception("chat turn failed (conversation %s)", conversation_id)
+        yield sse("error", {"message": fixed_reply("service_unavailable")})
+        return
+
+    answer = state.get("answer", "")
+    timings["answer_ready"] = ms()
+    for piece in chunks(answer):
+        yield sse("answer", {"text": piece})
+    timings["total"] = ms()
+    result = ChatResult(
+        conversation_id=conversation_id,
+        answer=answer,
+        status=state.get("answer_status", ""),
+        route=route or ("input_guard" if (state.get("guard") or {}).get("blocked") else ""),
+        sources=_sources(state),
+        flags=state.get("output_flags") or [],
+        timings_ms=timings,
+    )
+    logger.info("turn %s route=%s status=%s timings=%s", conversation_id, result.route, result.status, timings)
+    yield sse("done", result.model_dump())
+
+
+@app.post("/chat")
+def chat_endpoint(
+    body: ChatRequest,
+    seller: Annotated[Seller, Depends(current_seller)],
+    graph: Annotated[Any, Depends(get_graph)],
+) -> StreamingResponse:
+    conversation_id = body.conversation_id or uuid.uuid4().hex
+    if body.conversation_id:
+        _owned_state(graph, conversation_id, seller)  # checked before streaming starts
+    return StreamingResponse(
+        run_turn(graph, conversation_id, body.message, seller),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/conversations/{conversation_id}")
+def conversation(
+    conversation_id: str,
+    seller: Annotated[Seller, Depends(current_seller)],
+    graph: Annotated[Any, Depends(get_graph)],
+) -> ConversationHistory:
+    values = _owned_state(graph, conversation_id, seller)
+    if not values:
+        raise HTTPException(status_code=404, detail="conversation not found")
+    return ConversationHistory(
+        conversation_id=conversation_id,
+        messages=[Message(**m) for m in values.get("messages", [])],
+    )
+
+
+@app.get("/health")
+def health() -> dict[str, Any]:
+    settings = get_settings()
+    checks: dict[str, str] = {}
+    try:
+        with create_engine(settings.database_url).connect() as conn:
+            conn.execute(text("SELECT 1"))
+        checks["database"] = "ok"
+    except Exception as exc:  # noqa: BLE001 - any failure is reported as a failed check
+        checks["database"] = f"error: {type(exc).__name__}"
+    try:
+        response = httpx.get(f"{settings.crm_base_url}/health", timeout=2)
+        checks["crm"] = "ok" if response.status_code == 200 else f"error: {response.status_code}"
+    except httpx.HTTPError as exc:
+        checks["crm"] = f"error: {type(exc).__name__}"
+    status = "ok" if all(v == "ok" for v in checks.values()) else "degraded"
+    return {"status": status, "checks": checks}
+
+
+@app.get("/", include_in_schema=False)
+def demo_page() -> FileResponse:
+    return FileResponse(WEB_DIR / "index.html")
+
+
+if get_settings().env == "dev":
+
+    @app.post("/dev/login")
+    def dev_login(user: str) -> dict[str, str]:
+        """Dev only: stands in for the company portal, which signs the token in production."""
+        try:
+            response = httpx.post(f"{get_settings().crm_base_url}/dev/token", params={"user": user}, timeout=5)
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=503, detail="mock CRM not reachable") from exc
+        if response.status_code != 200:
+            raise HTTPException(status_code=response.status_code, detail=response.text[:200])
+        return response.json()

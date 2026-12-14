@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Venom AI Assistant · démo</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --ink: #1d2433; --muted: #6b7385; --line: #e3e6ec;
+    --brand: #0b5cad; --brand-soft: #e8f1fb; --ok: #1d7a46; --warn: #a15c00; --bad: #b42318;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+  .app { display: grid; grid-template-columns: 260px 1fr; height: 100vh; }
+  aside { background: var(--panel); border-right: 1px solid var(--line); padding: 20px; display: flex; flex-direction: column; gap: 18px; }
+  aside h1 { font-size: 16px; margin: 0; }
+  aside .hint { color: var(--muted); font-size: 13px; margin: 0; }
+  label { font-size: 13px; color: var(--muted); display: block; margin-bottom: 6px; }
+  select, button, textarea { font: inherit; }
+  select { width: 100%; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+  .who { font-size: 13px; padding: 10px; border-radius: 8px; background: var(--brand-soft); }
+  .examples button { display: block; width: 100%; text-align: left; margin-bottom: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; cursor: pointer; font-size: 13px; }
+  .examples button:hover { border-color: var(--brand); }
+  .new { padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; cursor: pointer; }
+  main { display: flex; flex-direction: column; min-width: 0; }
+  #log { flex: 1; overflow-y: auto; padding: 24px; display: flex; flex-direction: column; gap: 16px; }
+  .msg { max-width: 760px; padding: 12px 14px; border-radius: 12px; white-space: pre-wrap; }
+  .user { align-self: flex-end; background: var(--brand); color: #fff; }
+  .bot { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); }
+  .steps { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+  .steps span::after { content: " › "; }
+  .steps span:last-child::after { content: ""; }
+  .meta { margin-top: 10px; font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px 12px; }
+  .badge { padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); }
+  .badge.answered { color: var(--ok); border-color: var(--ok); }
+  .badge.partial, .badge.fixed, .badge.escalation_offered { color: var(--warn); border-color: var(--warn); }
+  .badge.unanswerable, .badge.blocked, .badge.error { color: var(--bad); border-color: var(--bad); }
+  form { display: flex; gap: 10px; padding: 16px 24px; border-top: 1px solid var(--line); background: var(--panel); }
+  textarea { flex: 1; resize: none; height: 48px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+  form button { padding: 0 20px; border: 0; border-radius: 10px; background: var(--brand); color: #fff; cursor: pointer; }
+  form button:disabled { opacity: .5; cursor: default; }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <div>
+      <h1>Venom AI Assistant</h1>
+      <p class="hint">Démo locale · données fictives (CRM simulé)</p>
+    </div>
+    <div>
+      <label for="user">Se connecter en tant que</label>
+      <select id="user">
+        <option value="test_actif">test_actif · vendeur</option>
+        <option value="Sophie Bernard">Sophie Bernard · manager</option>
+        <option value="test_suspendu">test_suspendu · vendeur suspendu</option>
+        <option value="test_desaccredite">test_desaccredite · vendeur désaccrédité</option>
+        <option value="Agent Call">Agent Call · call</option>
+      </select>
+    </div>
+    <div class="who" id="who">Connexion…</div>
+    <div class="examples">
+      <label>Exemples</label>
+      <button>Quel est le délai de rétractation ?</button>
+      <button>Combien de ventes ai-je faites en novembre 2026 ?</button>
+      <button>Combien de ventes validées pour mon équipe en novembre 2026 ?</button>
+      <button>Je n'arrive plus à saisir de vente sur ma tablette, pourquoi ?</button>
+      <button>Combien je touche pour une vente Dual ?</button>
+      <button>Peux-tu annuler ma vente du 12 novembre ?</button>
+    </div>
+    <button class="new" id="new">Nouvelle conversation</button>
+  </aside>
+  <main>
+    <div id="log"></div>
+    <form id="form">
+      <textarea id="input" placeholder="Posez votre question…" required></textarea>
+      <button id="send" type="submit">Envoyer</button>
+    </form>
+  </main>
+</div>
+<script>
+const log = document.getElementById("log");
+const input = document.getElementById("input");
+const send = document.getElementById("send");
+let token = null, conversationId = null;
+
+async function login() {
+  const user = document.getElementById("user").value;
+  document.getElementById("who").textContent = "Connexion…";
+  const r = await fetch("/dev/login?user=" + encodeURIComponent(user), { method: "POST" });
+  if (!r.ok) { document.getElementById("who").textContent = "CRM simulé injoignable (port 8001)"; return; }
+  const info = await r.json();
+  token = info.token;
+  conversationId = null;
+  log.innerHTML = "";
+  document.getElementById("who").textContent = `Connecté : ${info.login} (${info.role})`;
+}
+
+function bubble(cls, text) {
+  const div = document.createElement("div");
+  div.className = "msg " + cls;
+  div.textContent = text || "";
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+  return div;
+}
+
+async function ask(message) {
+  bubble("user", message);
+  const bot = bubble("bot");
+  const steps = document.createElement("div"); steps.className = "steps"; bot.appendChild(steps);
+  const text = document.createElement("div"); bot.appendChild(text);
+  send.disabled = true;
+  const t0 = performance.now();
+  let firstAnswerMs = null;
+
+  const response = await fetch("/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
+    body: JSON.stringify({ message, conversation_id: conversationId }),
+  });
+  if (!response.ok) {
+    text.textContent = response.status === 401 ? "Session expirée : reconnectez-vous." : "Erreur " + response.status;
+    send.disabled = false;
+    return;
+  }
+  // EventSource only supports GET: read the SSE stream of the POST response ourselves.
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let cut;
+    while ((cut = buffer.indexOf("\n\n")) >= 0) {
+      const raw = buffer.slice(0, cut); buffer = buffer.slice(cut + 2);
+      const event = /^event: (.*)$/m.exec(raw)?.[1];
+      const data = JSON.parse(/^data: (.*)$/m.exec(raw)?.[1] || "null");
+      if (event === "meta") conversationId = data.conversation_id;
+      if (event === "status") {
+        const s = document.createElement("span"); s.textContent = data.label; steps.appendChild(s);
+      }
+      if (event === "answer") {
+        if (firstAnswerMs === null) firstAnswerMs = Math.round(performance.now() - t0);
+        text.textContent += data.text;
+      }
+      if (event === "error") text.textContent = data.message;
+      if (event === "done") {
+        // textContent only: sources are file names from the knowledge base, never HTML
+        const meta = document.createElement("div"); meta.className = "meta";
+        const add = (label, cls) => { const s = document.createElement("span"); s.textContent = label; if (cls) s.className = cls; meta.appendChild(s); };
+        add(data.status, "badge " + data.status);
+        add(data.route);
+        if (data.sources.length) add("Sources : " + data.sources.join(", "));
+        add(`1er statut ${data.timings_ms.first_status ?? "–"} ms · réponse ${firstAnswerMs} ms (navigateur)`);
+        if (data.flags.length) add("Contrôle : " + data.flags.join(", "));
+        bot.appendChild(meta);
+      }
+      log.scrollTop = log.scrollHeight;
+    }
+  }
+  send.disabled = false;
+  input.focus();
+}
+
+document.getElementById("form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const message = input.value.trim();
+  if (!message || !token) return;
+  input.value = "";
+  ask(message);
+});
+input.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); document.getElementById("form").requestSubmit(); }
+});
+document.querySelectorAll(".examples button").forEach((b) =>
+  b.addEventListener("click", () => { if (token && !send.disabled) ask(b.textContent); }));
+document.getElementById("user").addEventListener("change", login);
+document.getElementById("new").addEventListener("click", () => { conversationId = null; log.innerHTML = ""; });
+login();
+</script>
+</body>
+</html>
