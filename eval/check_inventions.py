@@ -15,7 +15,6 @@ import csv
 import json
 import re
 import time
-import unicodedata
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -25,6 +24,7 @@ from mistralai.client import Mistral
 
 from app.config import get_settings
 from app.llm import message_text
+from app.rag.grounding import normalize
 from app.rag.retrieve import HybridRetriever
 
 CHECK_PROMPT = """Tu vérifies la fidélité d'une réponse d'assistant à ses sources.
@@ -54,18 +54,12 @@ Réponds uniquement en JSON :
 STATUSES = ("soutenu", "non_soutenu", "citation")
 
 
-def _norm(text: str) -> str:
-    text = unicodedata.normalize("NFKD", text.lower())
-    text = "".join(ch for ch in text if not unicodedata.combining(ch))
-    return re.sub(r"[^a-z0-9]+", " ", text).strip()
-
-
 def evidence_found(preuve: str, passages: str) -> bool:
     """True if a quoted part of the evidence (>= 20 chars) appears verbatim in the passages."""
-    haystack = _norm(passages)
+    haystack = normalize(passages)
     parts = re.findall(r"[«'\"“]([^»'\"”]{20,})[»'\"”]", preuve) or [preuve]
     for part in parts:
-        needle = _norm(re.sub(r"^\s*extrait\s*\d+\s*:", "", part, flags=re.IGNORECASE))
+        needle = normalize(re.sub(r"^\s*extrait\s*\d+\s*:", "", part, flags=re.IGNORECASE))
         if len(needle) >= 20 and needle in haystack:
             return True
     return False

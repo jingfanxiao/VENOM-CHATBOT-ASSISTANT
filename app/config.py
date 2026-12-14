@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     mistral_model_main: str = "mistral-medium-latest"
     mistral_embed_model: str = "mistral-embed"
     answer_temperature: float = 0.1  # docs skill generation; set 0 for reproducible evals
+    # Answerability gate: below this calibrated rerank score the docs skill refuses without
+    # calling the LLM (unanswerable and answerable cases overlap above it, see docs/03-eval-log.md)
+    answer_min_rerank_score: float = 0.5
     # Evaluation judge: "mistral" (same as the Dify regression harness) or "claude"
     judge_provider: str = "mistral"
     judge_model: str = "mistral-large-latest"

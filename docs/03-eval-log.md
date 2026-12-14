@@ -24,6 +24,14 @@ ids so the CSV/JSON can be found locally; the JSON holds the full configuration
 | 2026-12-11 | 174750 | Baseline v2: hybrid + RRF + qwen3-rerank, top-8, contextualize; prompt v1 | 8/72 (11%) | 12% | 3/7 (43%) | 0.984 / 0.893 | 3.8 s / 6.8 s |
 | 2026-12-11 | 175844 | Prompt v2 (no invented escalation, exact terms, no file names in the answer, answer the question asked) | 15/72 (21%) | 29% | 5/7 (71%) | 0.984 / 0.893 | 2.9 s / 5.2 s |
 
+| 2026-12-14 | 101640 | Answerability gate v3 (rerank floor 0.5, structured status, verified quotes) | 20/67 valid* | — | 3/4 valid* | 0.967 / 0.876 | 3.4 s / 7.5 s |
+
+\* Mistral credits ran out at the end of run 101640 (HTTP 402): MT01, MT02, STA01, STA02
+and MT03 have no valid answer or judgment. To finish it after a top-up:
+`python -m eval.run_eval --ids MT01,MT02,STA01,STA02,MT03`.
+On the 67 valid cases: prompt v2 = OK 13 / PARTIEL 5 / KO 49, gate v3 = OK 20 / PARTIEL 4 /
+KO 43, no regression; critical 3/4 in both.
+
 Prompt v2 vs baseline: 13 improved, 1 regressed (FAQ64: now says the information is
 not covered although it is), 58 unchanged.
 
@@ -34,12 +42,32 @@ not covered although it is), 58 unchanged.
   baseline, 40 of 62 `invente` flags were details present in the retrieved passages
   (`eval/check_inventions.py`). Official scores keep the company judge so the Dify
   comparison stays fair; the grounding check is a diagnostic metric.
-- **Knowledge gaps**: 11 cases have no supporting passage in the knowledge base
-  (FAQ02, 12, 17, 18, 19, 30, 36, 54, 62, 63, MT03); the answerability gate is still off.
+- **Rerank scores do not separate answerable from unanswerable questions**: on run
+  175844 the suspected gaps scored 0.84–0.95 (except FAQ62, 0.44), the answerable cases
+  a median of 0.91. The reranker measures topical relevance, not whether a passage holds
+  the answer. A score threshold is only a floor (0.5).
+- **Answerability gate** (`app/rag/grounding.py`): the generator returns
+  `answered | partial | unanswerable` with verbatim quotes; quotes are checked in code
+  (normalized, split on ellipses) and an answer without a verified quote is refused.
+  `unanswerable` is a structured state for the escalation step.
+- **The 11 "knowledge gaps" were mostly not gaps.** Reviewed against the references:
+  - real gaps, labelled in `eval/unanswerable_ids.txt`: FAQ02 (three suppliers, the KB
+    covers ENGIE only), FAQ12 (login URL), FAQ54, FAQ62;
+  - KB and reference disagree (the KB gives a grounded procedure the reference does not
+    expect): FAQ17, 18, 19, 36. These need the business owner, not a gate;
+  - policy, not knowledge: FAQ63 (pay conditions: the reference redirects to the manager
+    although the KB documents them). Belongs in `policy_gate`;
+  - mislabelled: MT03 (same expected answer as STA01), FAQ30 (now OK).
+- **Gate limits**: a verified quote proves the passage exists, not that it answers the
+  question. FAQ54 answered from a related passage with a valid quote. Catching this
+  needs a support check (quote → claim), at the cost of one more call.
+- **False refusals** on the full run: FAQ25 (no verified quote), FAQ64 (model says
+  unanswerable; still improved KO → PARTIEL because the refusal points to the back-office).
 
 ## Open items
 
-1. Answerability gate (say "not in the knowledge base" when no passage supports the answer).
-2. FAQ64 regression (over-cautious refusal).
-3. Cases where the answer contradicts the reference although retrieval hit (FAQ08, 25, 49, 60...).
-4. Reference answers that omit details present in the sources: to review with the business owner.
+1. Finish run 101640 after the Mistral top-up (the 5 cases above), then commit gate v3.
+2. Gate: support check for FAQ54-type answers; false refusals FAQ25, FAQ64.
+3. FAQ63-type questions (pay, commissions) → `policy_gate` rule.
+4. Cases where the answer contradicts the reference although retrieval hit (FAQ08, 25, 49, 60...).
+5. Reference answers that omit details present in the sources: to review with the business owner (with FAQ17, 18, 19, 36).

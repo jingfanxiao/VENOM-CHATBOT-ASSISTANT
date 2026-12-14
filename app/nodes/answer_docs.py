@@ -8,6 +8,7 @@ from mistralai.client import Mistral
 
 from app.config import get_settings
 from app.llm import message_text
+from app.rag.grounding import verify
 from app.rag.rerank import RetrievedDocument
 from app.rag.retrieve import HybridRetriever
 
@@ -61,7 +62,13 @@ def answer_docs(
     retriever: HybridRetriever | None = None,
     client: Mistral | None = None,
 ) -> dict[str, Any]:
-    """Retrieve relevant parent chunks and generate a grounded French answer."""
+    """Retrieve relevant parent chunks and generate a grounded French answer.
+
+    Returns ``status`` (answered / partial / unanswerable) and the verified evidence.
+    ``unanswerable`` is a structured state for the escalation step, not only a refusal text.
+    """
+    if min_rerank_score is None:
+        min_rerank_score = get_settings().answer_min_rerank_score
     active_retriever = retriever or _get_retriever()
     docs = active_retriever.retrieve(query=query, top_k=top_k)
 
@@ -76,12 +83,22 @@ def answer_docs(
         for d in docs
     ]
 
-    if not _is_answerable(docs, min_rerank_score=min_rerank_score):
+    def unanswerable(reason: str, model_status: str = "", quotes_total: int = 0) -> dict[str, Any]:
         return {
             "answer": UNANSWERABLE_REPLY,
             "retrieved_docs": serialized_docs,
             "answerable": False,
+            "status": "unanswerable",
+            "model_status": model_status,
+            "gate_reason": reason,
+            "evidence": [],
+            "quotes_total": quotes_total,
         }
+
+    if not docs:
+        return unanswerable("no_documents")
+    if not _is_answerable(docs, min_rerank_score=min_rerank_score):
+        return unanswerable("low_rerank_score")
 
     context_blocks = [
         f"[Document {idx} | Source: {d.source_file}]\n{d.content}"
@@ -102,13 +119,22 @@ def answer_docs(
             {"role": "user", "content": user_prompt},
         ],
         temperature=get_settings().answer_temperature,
+        response_format={"type": "json_object"},
     )
-    answer = message_text(response.choices[0].message).strip()
+    raw = message_text(response.choices[0].message)
+    grounded = verify(raw, [d.content for d in docs])
+    if grounded.status == "unanswerable":
+        return unanswerable(grounded.reason, grounded.model_status, grounded.quotes_total)
 
     return {
-        "answer": answer,
+        "answer": grounded.answer,
         "retrieved_docs": serialized_docs,
         "answerable": True,
+        "status": grounded.status,
+        "model_status": grounded.model_status,
+        "gate_reason": "",
+        "evidence": grounded.evidence,
+        "quotes_total": grounded.quotes_total,
     }
 
 
@@ -125,6 +151,8 @@ def answer_docs_node(state: dict[str, Any]) -> dict[str, Any]:
     return {
         "answer": res["answer"],
         "retrieved_docs": res["retrieved_docs"],
+        "answer_status": res["status"],
+        "evidence": res["evidence"],
         "last_standalone_query": effective_query,
         "messages": updated_messages,
     }

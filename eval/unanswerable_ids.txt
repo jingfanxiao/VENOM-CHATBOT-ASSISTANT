@@ -1,0 +1,6 @@
+# Cases the knowledge base cannot fully answer: the gate should refuse or answer partially.
+# Reviewed 2026-12-14 against the reference answers (docs/03-eval-log.md, "Answerability gate").
+FAQ02  # asks delays for three suppliers, the KB covers ENGIE only -> partial
+FAQ12  # the CRM login URL is not in the KB -> partial or unanswerable
+FAQ54  # why ENGIE needs the meter number: not in the KB
+FAQ62  # where to find the pay scale: not in the KB (reference: ask the manager)

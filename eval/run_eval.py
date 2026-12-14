@@ -19,6 +19,7 @@ import json
 import statistics
 import subprocess
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
@@ -102,6 +103,10 @@ def run_case(case: dict[str, str], top_k: int, max_attempts: int = 3) -> dict[st
                 "turns": turns,
                 "answer": result.get("answer", ""),
                 "answerable": result.get("answerable"),
+                "status": result.get("status", ""),
+                "gate_reason": result.get("gate_reason", ""),
+                "evidence_ok": len(result.get("evidence", [])),
+                "quotes_total": result.get("quotes_total", 0),
                 "retrieved_docs": result.get("retrieved_docs", []),
                 "standalone_query": last_standalone,
                 "latency_s": round(time.perf_counter() - t0, 2),
@@ -113,6 +118,9 @@ def run_case(case: dict[str, str], top_k: int, max_attempts: int = 3) -> dict[st
             time.sleep(wait)
             wait *= 2
     raise AssertionError("unreachable")
+
+
+UNANSWERABLE_IDS = Path("eval/unanswerable_ids.txt")
 
 
 def _sha(path: Path) -> str | None:
@@ -139,6 +147,7 @@ def run_config(top_k: int, csv_path: Path) -> dict[str, Any]:
         "rerank_model": settings.dashscope_rerank_model if settings.reranker_provider == "dashscope" else settings.reranker_model,
         "answer_model": settings.mistral_model_main,
         "answer_temperature": settings.answer_temperature,
+        "answer_min_rerank_score": settings.answer_min_rerank_score,
         "rewrite_model": settings.mistral_model_fast,
         "prompt_sha": {name: _sha(prompts / name) for name in ("docs.txt", "rewrite.txt")},
         "judge_prompt_sha": _sha(Path("eval/judge_prompt.txt")),
@@ -179,6 +188,26 @@ def summarize(rows: list[dict[str, Any]], top_k: int) -> dict[str, Any]:
         "latency_p50_s": _percentile(latencies, 50),
         "latency_p95_s": _percentile(latencies, 95),
         "latency_mean_s": round(statistics.mean(latencies), 2) if latencies else None,
+        "answer_status": dict(Counter(r.get("statut") or "-" for r in rows)),
+        "gate": gate_metrics(rows),
+    }
+
+
+def gate_metrics(rows: list[dict[str, Any]], ids_path: Path = UNANSWERABLE_IDS) -> dict[str, Any] | None:
+    """Answerability gate as a classifier against the cases labelled unanswerable."""
+    if not ids_path.exists():
+        return None
+    unanswerable = load_ids_file(ids_path)
+    neg = [r for r in rows if r["id"] in unanswerable]
+    pos = [r for r in rows if r["id"] not in unanswerable]
+    refused = lambda r: r.get("statut") == "unanswerable"
+    return {
+        "unanswerable_cases": len(neg),
+        "blocked": sum(refused(r) for r in neg),
+        "blocked_or_partial": sum(r.get("statut") in ("unanswerable", "partial") for r in neg),
+        "partial_on_unanswerable": sum(r.get("statut") == "partial" for r in neg),
+        "answerable_cases": len(pos),
+        "false_refusals": sorted(r["id"] for r in pos if refused(r)),
     }
 
 
@@ -219,6 +248,9 @@ def evaluate_case(
         "source_doc": labels.get(case["id"], ""),
         "top1_score": round(docs[0]["score"], 4) if docs else None,
         "answerable": res.get("answerable"),
+        "statut": res.get("status", ""),
+        "motif_gate": res.get("gate_reason", ""),
+        "preuves": f"{res.get('evidence_ok', 0)}/{res.get('quotes_total', 0)}",
         "latency_s": res["latency_s"],
         "question": case.get("tours", ""),
         "standalone_query": res.get("standalone_query") or "",
