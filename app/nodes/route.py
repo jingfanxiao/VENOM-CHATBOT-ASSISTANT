@@ -13,7 +13,7 @@ from mistralai.client import Mistral
 from pydantic import ValidationError
 
 from app.config import get_settings
-from app.llm import message_text
+from app.llm import message_text, strict_json_format
 from app.policy import decide
 from app.state import RouteResult
 
@@ -29,20 +29,7 @@ def _get_client() -> Mistral:
     return _mistral_client
 
 
-def _route_schema() -> dict[str, Any]:
-    """RouteResult as a strict JSON schema: every field required, no extra field."""
-    schema = RouteResult.model_json_schema()
-    schema["required"] = list(schema["properties"])
-    schema["additionalProperties"] = False
-    for prop in schema["properties"].values():
-        prop.pop("default", None)
-    return schema
-
-
-RESPONSE_FORMAT = {
-    "type": "json_schema",
-    "json_schema": {"name": "route_result", "schema": _route_schema(), "strict": True},
-}
+RESPONSE_FORMAT = strict_json_format(RouteResult, "route_result")
 
 
 def classify(text: str, client: Mistral | None = None) -> RouteResult:

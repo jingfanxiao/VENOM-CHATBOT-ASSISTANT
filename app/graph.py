@@ -7,7 +7,8 @@
          │                                           └─► escalate ────┤  (P7)
          └───────────────────────────────────────────────────────────► output_guard ─► END
 
-LLM calls: contextualize (small, only with history), route (small), docs_skill (medium).
+LLM calls: contextualize (small, only with history), route (small), docs_skill (medium),
+data_skill parameter extraction (small). CRM calls: data_skill and acces_skill, GET only.
 Every other node is deterministic.
 """
 
@@ -15,12 +16,14 @@ from typing import Any
 
 from langgraph.graph import END, START, StateGraph
 
+from app.nodes.answer_acces import acces_skill_node
+from app.nodes.answer_data import data_skill_node
 from app.nodes.answer_docs import answer_docs_node
 from app.nodes.guard import input_guard_node, output_guard_node
 from app.nodes.rewrite import rewrite_node
 from app.nodes.route import policy_node, route_node
 from app.policy import fixed_reply
-from app.state import ChatState
+from app.state import ChatContext, ChatState
 
 
 def fixed_reply_node(state: dict[str, Any]) -> dict[str, Any]:
@@ -36,18 +39,6 @@ def escalate_node(state: dict[str, Any]) -> dict[str, Any]:
     return {"answer": fixed_reply("escalation_offer"), "answer_status": "escalation_offered"}
 
 
-def data_skill_node(state: dict[str, Any]) -> dict[str, Any]:
-    """P3 placeholder until the mock CRM exists (P4)."""
-    return {"answer": fixed_reply("feature_unavailable", feature="consultation des ventes"),
-            "answer_status": "fixed"}
-
-
-def acces_skill_node(state: dict[str, Any]) -> dict[str, Any]:
-    """P3 placeholder until the mock CRM exists (P4)."""
-    return {"answer": fixed_reply("feature_unavailable", feature="diagnostic de compte"),
-            "answer_status": "fixed"}
-
-
 def after_input_guard(state: dict[str, Any]) -> str:
     return "output_guard" if state["guard"].get("blocked") else "contextualize"
 
@@ -57,7 +48,7 @@ def after_policy(state: dict[str, Any]) -> str:
 
 
 def build_graph(checkpointer: Any = None) -> Any:
-    g = StateGraph(ChatState)
+    g = StateGraph(ChatState, context_schema=ChatContext)
     g.add_node("input_guard", input_guard_node)
     g.add_node("contextualize", rewrite_node)
     g.add_node("route", route_node)
@@ -82,7 +73,12 @@ def build_graph(checkpointer: Any = None) -> Any:
     return g.compile(checkpointer=checkpointer)
 
 
-def chat(graph: Any, conversation_id: str, text: str, user: dict[str, Any]) -> dict[str, Any]:
-    """Run one turn of a conversation and return the final state."""
+def chat(graph: Any, conversation_id: str, text: str, user: dict[str, Any],
+         crm_token: str | None = None) -> dict[str, Any]:
+    """Run one turn of a conversation and return the final state.
+
+    ``user`` ({"login", "role"}) is saved with the conversation; ``crm_token`` is passed
+    as run context only, so the credential is never written to the checkpoint.
+    """
     config = {"configurable": {"thread_id": conversation_id}}
-    return graph.invoke({"query": text, "user": user}, config)
+    return graph.invoke({"query": text, "user": user}, config, context=ChatContext(crm_token=crm_token))

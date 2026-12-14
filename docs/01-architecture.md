@@ -423,7 +423,7 @@ venom-assistant-code/
 | **P1** | 切片、向量化、全文索引入库 | COL01–05 能检索到 | ✅ |
 | **P2** | 评测体系 + docs 技能：检索调参、`contextualize`、回答提示词、**可答性判定**、Dify 后端适配器 | 能跑完整测试集；docs 类 OK 率接近 Dify；MT01–03 通过 | 评测体系、检索 + 重排、`contextualize`、prompt v2、可答性判定 ✅（有效 67 题 OK 20）；Dify 适配器待做 |
 | **P3** | `input_guard`、`route`、`policy_gate`、`output_guard`、`PostgresSaver` | 路由准确率 ≥ 90%；PIE01–04、ACT01、范围外题全过 | 代码 ✅（图、规则层、防护、PostgresSaver，64 个测试）；仅规则层路由 81/90，带 LLM 的路由评测待 Mistral 充值后跑 |
-| **P4** | 模拟 CRM + 虚拟数据库（含用户邮箱）、`data_skill`、`acces_skill` | DAT、ACC、PIE05 通过 | 待做 |
+| **P4** | 模拟 CRM + 虚拟数据库（含用户邮箱）、`data_skill`、`acces_skill` | DAT、ACC、PIE05 通过 | ✅ 完整对话评测 15/18，关键题 4/4；3 道 KO 是评委把 CRM 返回的数据判为“编造” |
 | **P5** | API：`POST /chat`（SSE）、`/health`；demo 聊天页 | 流式输出可测首字时间 | 待做 |
 | **P6** | 与 Dify 对比：两版各跑 3 次、消融、对比报告 | 报告含全部核心指标 | 待做 |
 | **P7** | **转人工（发件）**：`route` 增加不满 / 找人 / 合规标志、`escalation_check`、`interrupt` 确认、工单表、outbox、BO 通知邮件、GreenMail | `ESC` 判定准确率 ≥ 95%；原题误转率 < 5%；BO 收到格式正确的邮件 | 待做 |

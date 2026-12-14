@@ -51,9 +51,18 @@ class Settings(BaseSettings):
     langfuse_secret_key: str = ""
     langfuse_host: str = "http://localhost:3000"
 
-    # Deterministic business rule thresholds
-    access_threshold_warn_days: int = 15
-    access_threshold_block_days: int = 60
+    # Mock CRM (separate service, read-only HTTP API; the assistant never reads its database)
+    env: str = "dev"  # "dev" registers POST /dev/token on the mock CRM
+    crm_base_url: str = "http://localhost:8001"
+    crm_chatbot_key: str = "dev-chatbot-key"  # X-Chatbot-Key shared by the assistant and the CRM
+    crm_jwt_secret: str = "dev-only-jwt-secret-change-me-in-production-0123"  # signs the short-lived user tokens
+    crm_token_minutes: int = 15
+    crm_timeout_seconds: float = 5.0
+    crm_database_url: str = (
+        "postgresql+psycopg://venom:venom_pass@localhost:5432/venom_assistant"
+    )
+
+    # Business thresholds (access 15 / 60 days) live in config/policy.yaml only.
 
 
 @lru_cache

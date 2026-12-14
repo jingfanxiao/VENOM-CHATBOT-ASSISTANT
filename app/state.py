@@ -1,5 +1,6 @@
 """Conversation state and the structured outputs shared between graph nodes."""
 
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal, TypedDict
 
 from pydantic import BaseModel, Field
@@ -46,6 +47,9 @@ class ChatState(TypedDict, total=False):
     evidence: list[dict[str, Any]]
     retrieved_docs: list[dict[str, Any]]
     output_flags: list[str]
+    data_query: dict[str, Any]  # data skill: parameters extracted by the model
+    crm_total: int | None  # data skill: total returned by the CRM (audit of the reply)
+    access_status: str  # access skill: actif | suspendu | desaccredite | non_accredite
 
 
 PER_TURN_RESET: dict[str, Any] = {
@@ -59,4 +63,18 @@ PER_TURN_RESET: dict[str, Any] = {
     "evidence": [],
     "retrieved_docs": [],
     "output_flags": [],
+    "data_query": {},
+    "crm_total": None,
+    "access_status": "",
 }
+
+
+@dataclass(frozen=True)
+class ChatContext:
+    """Per-run dependencies, passed to graph.invoke(context=...) and never checkpointed.
+
+    Credentials go here, not in ChatState or the run config: LangGraph copies config
+    values into the checkpoint metadata, which tests/test_p4_crm.py checks.
+    """
+
+    crm_token: str | None = None

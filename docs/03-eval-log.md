@@ -56,6 +56,23 @@ Remaining misroutes are mostly docs → acces (FAQ01, 03, 18, 21, 66, COL04), lo
 the access skill exists (P4); FAQ58 → compensation is the costly one. Run-to-run variation
 at temperature 0 is about ±2 cases (ACC02 passed in v3, failed in v4).
 
+## Data and access skills (P4, `python -m eval.run_eval --graph`)
+
+Full graph (guard → router → policy → skills) with the mock CRM reseeded and served
+in-process; each case uses the token of its test-set user.
+
+| Run | Cases | OK | Critical | p50 |
+|---|---|---|---|---|
+| 120657 | DAT01–04, ACC01–02, PIE01/02/04/05, ACT01, 7 out-of-scope | 15/18 | 4/4 | 1.0 s |
+
+All three KO are the judge's `invente` flag on figures that come from the CRM API:
+DAT02 (seller names and products of the 3 sales), ACC01 (20 days, last sale 24/11/2026),
+ACC02 (70 days, 05/10/2026). The judge only sees the reference answer, not the API
+response, so any exact figure the reference does not quote counts as invented. The
+replies are kept: the seller needs those figures. Numbers in data and access replies are
+template-rendered from the API response (`app/tools/format.py`, `fixed_replies`), so the
+grounding check for these skills is structural, not a judge verdict.
+
 ## Findings
 
 - **Retrieval is not the bottleneck**: hit@8 = 0.984 on 61 labelled cases.

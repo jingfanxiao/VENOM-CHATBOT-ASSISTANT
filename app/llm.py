@@ -2,6 +2,8 @@
 
 from typing import Any
 
+from pydantic import BaseModel
+
 
 def message_text(message: Any) -> str:
     """Return the final text of a chat message.
@@ -23,3 +25,17 @@ def message_text(message: Any) -> str:
                 text = chunk.get("text")
             parts.append(text or "")
     return "".join(parts)
+
+
+def strict_json_format(model: type[BaseModel], name: str) -> dict[str, Any]:
+    """Mistral response_format that constrains decoding to the pydantic model.
+
+    Every field is required and no extra field is allowed, so enums (e.g. intent) can
+    only take their listed values: invalid labels are impossible, not just detected.
+    """
+    schema = model.model_json_schema()
+    schema["required"] = list(schema["properties"])
+    schema["additionalProperties"] = False
+    for prop in schema["properties"].values():
+        prop.pop("default", None)
+    return {"type": "json_schema", "json_schema": {"name": name, "schema": schema, "strict": True}}

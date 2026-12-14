@@ -20,6 +20,7 @@ dependencies = [
     "psycopg-pool>=3.2.0",
     "langgraph-checkpoint-postgres>=3.0.0",
     "pyyaml>=6.0",
+    "pyjwt>=2.8.0",
     "pgvector>=0.3.5",
     "sqlalchemy>=2.0.35",
     "langfuse>=2.50.0",
@@ -37,13 +38,14 @@ judge-claude = [
     "anthropic>=2.0",
 ]
 dev = [
+    "faker>=30.0",
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",
     "ruff>=0.7.0",
 ]
 
 [tool.setuptools.packages.find]
-include = ["app*"]
+include = ["app*", "mock_crm*", "scripts*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

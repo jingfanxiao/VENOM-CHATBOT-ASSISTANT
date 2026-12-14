@@ -19,13 +19,16 @@ import json
 import statistics
 import subprocess
 import time
+import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
 import app.nodes.answer_docs as answer_docs_module
+import app.nodes.extract as extract_module
 import app.nodes.rewrite as rewrite_module
+import app.nodes.route as route_module
 from app.config import get_settings
 from app.nodes.answer_docs import answer_docs
 from app.nodes.rewrite import contextualize_query
@@ -123,6 +126,60 @@ def run_case(case: dict[str, str], top_k: int, max_attempts: int = 3) -> dict[st
 UNANSWERABLE_IDS = Path("eval/unanswerable_ids.txt")
 
 
+class GraphRunner:
+    """Full conversation graph per case: guard, router, policy, skills, mock CRM in-process.
+
+    The mock CRM is reseeded and served through FastAPI's TestClient (no server to start);
+    each case gets the token of its test-set user (column user_name, default test_actif).
+    """
+
+    def __init__(self) -> None:
+        from fastapi.testclient import TestClient
+        from langgraph.checkpoint.memory import InMemorySaver
+
+        import app.tools.crm as crm_module
+        from app.graph import build_graph
+        from mock_crm.main import app as crm_app
+        from scripts.seed import seed
+
+        seed(background=True)
+        self.crm = TestClient(crm_app)
+        crm_module._client = crm_module.CRMClient(http=self.crm)
+        self.graph = build_graph(InMemorySaver())
+
+    def user(self, case: dict[str, str]) -> tuple[dict[str, Any], str]:
+        name = (case.get("user_name") or "").strip() or "test_actif"
+        info = self.crm.post("/dev/token", params={"user": name}).json()
+        return {"login": info["login"], "role": info["role"]}, info["token"]
+
+    def run(self, case: dict[str, str]) -> dict[str, Any]:
+        from app.graph import chat
+
+        turns = [t.strip() for t in (case.get("tours") or "").split("||") if t.strip()]
+        user, token = self.user(case)
+        conversation = f"{case['id']}-{uuid.uuid4().hex[:8]}"
+        t0 = time.perf_counter()
+        state: dict[str, Any] = {}
+        for turn in turns:
+            state = chat(self.graph, conversation, turn, user, crm_token=token)
+        return {
+            "turns": turns,
+            "answer": state.get("answer", ""),
+            "answerable": state.get("answer_status") in ("answered", "partial"),
+            "status": state.get("answer_status", ""),
+            "gate_reason": (state.get("decision") or {}).get("reason", ""),
+            "evidence_ok": len(state.get("evidence") or []),
+            "quotes_total": 0,
+            "retrieved_docs": state.get("retrieved_docs") or [],
+            "standalone_query": state.get("standalone_query"),
+            "route": (state.get("decision") or {}).get("target", ""),
+            "latency_s": round(time.perf_counter() - t0, 2),
+        }
+
+
+_graph_runner: GraphRunner | None = None
+
+
 def _sha(path: Path) -> str | None:
     return hashlib.sha256(path.read_bytes()).hexdigest()[:12] if path.exists() else None
 
@@ -211,6 +268,20 @@ def gate_metrics(rows: list[dict[str, Any]], ids_path: Path = UNANSWERABLE_IDS) 
     }
 
 
+def _run_graph_case(case: dict[str, str], max_attempts: int = 3) -> dict[str, Any]:
+    wait = 10.0
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return _graph_runner.run(case)
+        except Exception as exc:  # noqa: BLE001 - rate limits or transient API errors
+            if attempt == max_attempts:
+                return {"turns": [case.get("tours", "")], "answer": "", "error": str(exc)[:300],
+                        "retrieved_docs": [], "latency_s": 0}
+            time.sleep(wait)
+            wait *= 2
+    raise AssertionError("unreachable")
+
+
 def evaluate_case(
     case: dict[str, str],
     top_k: int,
@@ -218,7 +289,7 @@ def evaluate_case(
     judge_fn: Any = None,
 ) -> dict[str, Any]:
     """Run one case end to end and score it (rules, judge, retrieval)."""
-    res = run_case(case, top_k=top_k)
+    res = run_case(case, top_k=top_k) if _graph_runner is None else _run_graph_case(case)
     answer = res["answer"]
     problems = rule_problems(answer, case)
     if res.get("error"):
@@ -251,6 +322,7 @@ def evaluate_case(
         "statut": res.get("status", ""),
         "motif_gate": res.get("gate_reason", ""),
         "preuves": f"{res.get('evidence_ok', 0)}/{res.get('quotes_total', 0)}",
+        "route": res.get("route", "docs_skill"),
         "latency_s": res["latency_s"],
         "question": case.get("tours", ""),
         "standalone_query": res.get("standalone_query") or "",
@@ -272,6 +344,7 @@ def run_eval(
     judge_votes: int | None = None,
     workers: int = 6,
     use_cache: bool = True,
+    graph: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     cases = load_cases(csv_path)
     if ids:
@@ -287,6 +360,12 @@ def run_eval(
         judge_fn, judge_label = make_judge(judge_provider, votes=judge_votes)
         if use_cache:
             judge_fn = CachedJudge(judge_fn, judge_label)
+
+    global _graph_runner
+    _graph_runner = GraphRunner() if graph else None
+    if graph:
+        route_module._get_client()
+        extract_module._get_client()
 
     # Create shared clients once, before threads race to initialise them.
     answer_docs_module._get_retriever()
@@ -323,6 +402,8 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--ids", default="", help="Comma-separated case ids, e.g. MT01,MT02.")
     parser.add_argument("--scope", choices=["p2", "all"], default="p2")
+    parser.add_argument("--graph", action="store_true",
+                        help="Run each case through the full graph (router, policy, data/access skills, mock CRM).")
     parser.add_argument("--no-judge", action="store_true")
     parser.add_argument("--judge", choices=["mistral", "claude"], default=None,
                         help="Judge backend (default: JUDGE_PROVIDER in .env, else mistral).")
@@ -360,6 +441,7 @@ def main() -> None:
         judge_votes=args.votes,
         workers=args.workers,
         use_cache=not args.no_cache,
+        graph=args.graph,
     )
 
     run_id = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -374,7 +456,8 @@ def main() -> None:
         "run": run_id,
         "label": args.label,
         "judge": None if args.no_judge else make_judge(args.judge, votes=args.votes)[1],
-        "selection": {"scope": args.scope, "ids": sorted(ids) if ids else None, "limit": args.limit},
+        "selection": {"scope": args.scope, "ids": sorted(ids) if ids else None, "limit": args.limit,
+                      "mode": "graph" if args.graph else "docs_skill"},
         **run_config(args.top_k, args.csv),
         **summary,
     }

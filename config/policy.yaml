@@ -10,6 +10,10 @@ suppliers_out_of_scope:
   ALPIQ: [alpiq]
   EDF: [edf]
 
+access:
+  suspension_days: 15        # more than 15 consecutive days without a sale: suspended
+  deaccreditation_days: 60   # more than 60 days: deaccredited (training + quiz again)
+
 role_permissions:
   salesman: {data: self, access: true, escalate: true}
   manager: {data: team, access: true, escalate: true}
@@ -56,6 +60,32 @@ fixed_replies:
   service_unavailable: >-
     L'assistant est momentanément indisponible. Réessayez dans quelques minutes ou
     adressez-vous à votre manager.
+  no_sales: >-
+    Aucune vente n'est enregistrée pour vous du {du} au {au}.
+  no_sales_team: >-
+    Aucune vente n'est enregistrée pour votre équipe du {du} au {au}.
+  data_unclear: >-
+    Je n'ai pas compris la période demandée. Précisez-la, par exemple : « mes ventes de
+    novembre 2026 » ou « mes ventes du 1er au 15 mars ».
+  crm_unavailable: >-
+    Les données du CRM sont momentanément indisponibles. Réessayez dans quelques minutes.
+  session_expired: >-
+    Votre session a expiré. Reconnectez-vous puis reposez votre question.
+  acces_actif: >-
+    Votre compte est actif : votre dernière vente date du {derniere_vente} (il y a {jours} jours).
+    Le blocage ne vient donc pas d'une suspension pour inactivité. Contactez le back-office
+    en précisant le message d'erreur affiché.
+  acces_suspendu: >-
+    Votre compte est suspendu : aucune vente depuis {jours} jours (dernière vente le
+    {derniere_vente}), au-delà du seuil de {seuil} jours consécutifs. Demandez la réactivation
+    de votre compte au back-office.
+  acces_desaccredite: >-
+    Votre compte est désaccrédité : aucune vente depuis {jours} jours (dernière vente le
+    {derniere_vente}), au-delà du seuil de {seuil} jours. Pour être réaccrédité, refaites la
+    formation et repassez le quiz.
+  acces_non_accredite: >-
+    Votre accréditation n'est pas finalisée : aucun quiz validé n'est enregistré à votre nom.
+    Rapprochez-vous de votre manager.
   feature_unavailable: >-
     Cette fonctionnalité ({feature}) n'est pas encore disponible dans l'assistant.
     Adressez-vous à votre manager ou au back-office.
