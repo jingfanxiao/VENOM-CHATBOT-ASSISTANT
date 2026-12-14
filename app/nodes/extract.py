@@ -29,6 +29,9 @@ class DataQuery(BaseModel):
     perimetre: Literal["moi", "equipe"] = "moi"
     vendeur: str | None = None
     statut: Literal["validee", "annulee", "en_attente"] | None = None
+    energie: Literal["elec", "gaz", "dual"] | None = None
+    # a filter the fields above cannot express: the reply must say it was not applied
+    non_gere: str | None = None
 
 
 RESPONSE_FORMAT = strict_json_format(DataQuery, "data_query")

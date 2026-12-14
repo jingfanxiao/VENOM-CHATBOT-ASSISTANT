@@ -17,7 +17,7 @@ from app.policy import fixed_reply
 from app.state import ChatContext
 from app.tools.crm import CRMError, get_crm
 from app.tools.dates import resolve_period
-from app.tools.format import format_sales
+from app.tools.format import filter_energie, format_sales
 
 logger = logging.getLogger(__name__)
 
@@ -53,8 +53,15 @@ def answer_data(text: str, user: dict[str, Any], token: str | None) -> dict[str,
         key = {"forbidden": "no_data_access" if role == "call" else "own_data_only"}.get(exc.kind, exc.kind)
         return {"answer": fixed_reply(key), "answer_status": "error", "data_query": query.model_dump()}
 
+    if query.energie:
+        if result.get("tronque"):  # counts would be computed on a partial list
+            return {"answer": fixed_reply("data_filter_truncated"), "answer_status": "fixed",
+                    "data_query": query.model_dump()}
+        result = filter_energie(result, query.energie)
+
     return {
-        "answer": format_sales(result, period, team=team, statut=query.statut),
+        "answer": format_sales(result, period, team=team, statut=query.statut,
+                               energie=query.energie, non_gere=query.non_gere),
         "answer_status": "answered",
         "data_query": query.model_dump(),
         "crm_total": result["resume"]["total"],

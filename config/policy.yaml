@@ -64,6 +64,9 @@ fixed_replies:
     Aucune vente n'est enregistrée pour vous du {du} au {au}.
   no_sales_team: >-
     Aucune vente n'est enregistrée pour votre équipe du {du} au {au}.
+  data_filter_truncated: >-
+    Cette période compte trop de ventes pour que je les filtre par énergie. Réduisez la
+    période (par exemple un mois) et reposez la question.
   data_unclear: >-
     Je n'ai pas compris la période demandée. Précisez-la, par exemple : « mes ventes de
     novembre 2026 » ou « mes ventes du 1er au 15 mars ».

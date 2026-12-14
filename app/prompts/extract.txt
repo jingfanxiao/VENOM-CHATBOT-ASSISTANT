@@ -10,3 +10,5 @@ Fields:
 - "perimetre": "equipe" if the message asks about the team ("mon équipe", "mes vendeurs"), else "moi".
 - "vendeur": the full name of another seller the message asks about, else null.
 - "statut": "validee", "annulee" or "en_attente" if the message filters on a status ("validées", "annulées", "en attente"), else null.
+- "energie": the energy of the contracts if the message filters on it: "elec" for electricity only ("électricité", "elec", "contrats d'électricité"), "gaz" for gas only, "dual" for dual-energy contracts ("dual", "électricité et gaz"); else null.
+- "non_gere": any other filter the message asks for that none of the fields above can express (an option such as Assurance Facture, a customer, a town, an offer name...), in a few French words, e.g. "option Assurance Facture"; else null. Never put the period, the team, a seller, a status or the energy here.
