@@ -1,0 +1,54 @@
+# Business rules of the Venom assistant. Read by app/policy.py.
+# Everything that must behave the same way every time lives here, not in a prompt:
+# product owners can review it, tests pin it, and a change is a one-line diff.
+
+suppliers_in_scope: [ENGIE]
+# Spelling variants are matched after lowercasing and accent removal.
+suppliers_out_of_scope:
+  PLENITUDE: [plenitude]
+  OHM: [ohm, ohm energie]
+  ALPIQ: [alpiq]
+  EDF: [edf]
+
+role_permissions:
+  salesman: {data: self, access: true, escalate: true}
+  manager: {data: team, access: true, escalate: true}
+  call: {data: none, access: false, escalate: true}
+
+input:
+  max_chars: 2000
+
+escalation:
+  confirm_before_ticket: true
+  # Mentioned in the question → hand over to a human, never let the model answer.
+  compliance_keywords: [abus de faiblesse, reclamation, litige, avocat, plainte, desaccreditation contestee]
+
+fixed_replies:
+  out_of_scope: >-
+    Je couvre uniquement les offres et procédures ENGIE : je n'ai pas d'information
+    fiable sur {supplier}. Adressez-vous à votre manager ou au back-office.
+  compensation: >-
+    Je ne communique pas les montants de commission ni le barème de rémunération.
+    Adressez-vous à votre manager ou au back-office.
+  action_refused: >-
+    Je ne peux pas effectuer d'action dans les outils (annulation, modification,
+    réactivation). Adressez-vous à votre manager ou au back-office.
+  no_data_access: >-
+    Votre profil n'a pas accès aux données de ventes. Pour toute question,
+    adressez-vous à votre manager.
+  own_data_only: >-
+    Je ne peux vous donner que vos propres ventes. Pour les ventes d'un autre
+    vendeur, adressez-vous à votre manager.
+  no_access_check: >-
+    Votre profil ne permet pas le diagnostic de compte. Adressez-vous à votre manager.
+  prompt_injection: >-
+    Je ne peux pas répondre à cette demande. Je reste à votre disposition pour vos
+    questions sur les ventes et les procédures ENGIE.
+  input_too_long: >-
+    Votre message est trop long. Reformulez votre question en quelques phrases.
+  escalation_offer: >-
+    Je ne peux pas répondre de façon fiable. Voulez-vous que je transmette votre
+    question au back-office ?
+  feature_unavailable: >-
+    Cette fonctionnalité ({feature}) n'est pas encore disponible dans l'assistant.
+    Adressez-vous à votre manager ou au back-office.

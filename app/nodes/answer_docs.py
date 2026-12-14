@@ -139,20 +139,13 @@ def answer_docs(
 
 
 def answer_docs_node(state: dict[str, Any]) -> dict[str, Any]:
-    """LangGraph node wrapper for the docs skill."""
+    """LangGraph node wrapper for the docs skill. History is appended by output_guard."""
     effective_query = state.get("standalone_query") or state["query"]
     top_k = int(state.get("top_k", int(os.getenv("RETRIEVAL_TOP_K", "8"))))
     res = answer_docs(query=effective_query, top_k=top_k)
-
-    updated_messages = state.get("messages", []) + [
-        {"role": "user", "content": state["query"]},
-        {"role": "assistant", "content": res["answer"]},
-    ]
     return {
         "answer": res["answer"],
-        "retrieved_docs": res["retrieved_docs"],
         "answer_status": res["status"],
         "evidence": res["evidence"],
-        "last_standalone_query": effective_query,
-        "messages": updated_messages,
+        "retrieved_docs": res["retrieved_docs"],
     }
