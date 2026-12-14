@@ -29,10 +29,12 @@ import app.nodes.answer_docs as answer_docs_module
 import app.nodes.extract as extract_module
 import app.nodes.rewrite as rewrite_module
 import app.nodes.route as route_module
+from app import usage
 from app.config import get_settings
 from app.nodes.answer_docs import answer_docs
 from app.nodes.rewrite import contextualize_query
 from eval.judges import CachedJudge, make_judge
+from eval.kb_check import GroundedJudge, make_grounded
 from eval.scoring import (  # re-exported for tests and callers
     VERDICT_RANK,
     check_must_contain,
@@ -314,6 +316,9 @@ def evaluate_case(
         "juge_invente": "" if not judgment else judgment["invente"],
         "juge_raison": "" if not judgment else judgment["raison"],
         "juge_votes": "" if not judgment else judgment.get("votes", ""),
+        "juge_invente_reference": "" if not judgment else judgment.get("invente_reference", ""),
+        "verif_base": "" if not judgment else judgment.get("verif_base", ""),
+        "non_soutenu": "" if not judgment else judgment.get("non_soutenu", ""),
         "hit": hit,
         "rr": rr,
         "source_doc": labels.get(case["id"], ""),
@@ -345,6 +350,7 @@ def run_eval(
     workers: int = 6,
     use_cache: bool = True,
     graph: bool = False,
+    kb_check: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     cases = load_cases(csv_path)
     if ids:
@@ -360,6 +366,10 @@ def run_eval(
         judge_fn, judge_label = make_judge(judge_provider, votes=judge_votes)
         if use_cache:
             judge_fn = CachedJudge(judge_fn, judge_label)
+        if kb_check:
+            judge_fn = make_grounded(judge_fn, get_settings().judge_model, top_k=top_k)
+
+    usage.install().reset()
 
     global _graph_runner
     _graph_runner = GraphRunner() if graph else None
@@ -375,6 +385,7 @@ def run_eval(
     def evaluate(case: dict[str, str]) -> dict[str, Any]:
         if pause_s:
             time.sleep(pause_s)
+        usage.current_case.set(case["id"])  # runs in the worker thread: usage is per case
         return evaluate_case(case, top_k, labels, judge_fn)
 
     rows: list[dict[str, Any]] = []
@@ -388,9 +399,34 @@ def run_eval(
 
     order = {case["id"]: i for i, case in enumerate(cases)}
     rows.sort(key=lambda r: order[r["id"]])
-    if isinstance(judge_fn, CachedJudge):
-        print(f"judge cache: {judge_fn.hits} hit(s), {judge_fn.misses} new judgment(s)")
-    return rows, summarize(rows, top_k)
+    cached = judge_fn.judge_fn if isinstance(judge_fn, GroundedJudge) else judge_fn
+    if isinstance(cached, CachedJudge):
+        print(f"judge cache: {cached.hits} hit(s), {cached.misses} new judgment(s)")
+    if isinstance(judge_fn, GroundedJudge):
+        print(f"KB check: {judge_fn.rescued} 'invented' flag(s) lifted (details found in the KB), "
+              f"{judge_fn.confirmed} confirmed")
+    summary = summarize(rows, top_k)
+    summary["usage"] = usage.meter.report(load_prices())
+    return rows, summary
+
+
+PRICES = Path(__file__).resolve().parent.parent / "config" / "pricing.yaml"
+
+
+def load_prices(path: Path = PRICES) -> dict[str, dict[str, float]]:
+    import yaml
+
+    return yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def print_usage(report: dict[str, Any], cases: int) -> None:
+    print("\nMistral usage (calls, input / output tokens, USD at list price):")
+    for stage, b in report["by_stage"].items():
+        cost = "price unknown" if b["cost"] is None else f"${b['cost']:.4f}"
+        print(f"  {stage:<55} {b['calls']:>4} calls {b['prompt_tokens']:>9} in {b['completion_tokens']:>7} out  {cost}")
+    total = report["total_cost"]
+    if total is not None and cases:
+        print(f"  total priced: ${total:.4f} for {cases} cases (${total / cases:.5f} per case)")
 
 
 def main() -> None:
@@ -413,6 +449,8 @@ def main() -> None:
     parser.add_argument("--answer-temperature", type=float, default=0.0,
                         help="Generation temperature for this run (pinned to 0 for reproducible evals).")
     parser.add_argument("--no-cache", action="store_true", help="Always call the judge, ignore the cache.")
+    parser.add_argument("--no-kb-check", action="store_true",
+                        help="Reference-only judge (before 2026-12-14): extra details from the KB count as invented.")
     parser.add_argument("--ids-file", type=Path, default=None,
                         help="File of case ids (one per line, # comments), e.g. eval/smoke_ids.txt.")
     parser.add_argument("--rerun-failed", type=Path, default=None, metavar="RUN_CSV",
@@ -441,6 +479,7 @@ def main() -> None:
         judge_votes=args.votes,
         workers=args.workers,
         use_cache=not args.no_cache,
+        kb_check=not args.no_kb_check,
         graph=args.graph,
     )
 
@@ -455,7 +494,8 @@ def main() -> None:
     meta = {
         "run": run_id,
         "label": args.label,
-        "judge": None if args.no_judge else make_judge(args.judge, votes=args.votes)[1],
+        "judge": None if args.no_judge else make_judge(args.judge, votes=args.votes)[1]
+        + ("" if args.no_kb_check else "+kb_check"),
         "selection": {"scope": args.scope, "ids": sorted(ids) if ids else None, "limit": args.limit,
                       "mode": "graph" if args.graph else "docs_skill"},
         **run_config(args.top_k, args.csv),
@@ -472,6 +512,7 @@ def main() -> None:
     print("By category: " + "   ".join(
         f"{c} OK {v['OK']} / PARTIEL {v['PARTIEL']} / KO {v['KO']}" for c, v in sorted(summary["by_category"].items())
     ))
+    print_usage(summary["usage"], summary["cases"])
     print(f"Details: {csv_out}")
 
 

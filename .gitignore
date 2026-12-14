@@ -25,3 +25,4 @@ venv/
 *.egg-info/
 eval/reports/
 eval/.cache/
+eval/calibration/

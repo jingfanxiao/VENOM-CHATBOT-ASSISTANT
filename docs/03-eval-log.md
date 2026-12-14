@@ -109,3 +109,73 @@ grounding check for these skills is structural, not a judge verdict.
 3. FAQ63-type questions (pay, commissions) → `policy_gate` rule.
 4. Cases where the answer contradicts the reference although retrieval hit (FAQ08, 25, 49, 60...).
 5. Reference answers that omit details present in the sources: to review with the business owner (with FAQ17, 18, 19, 36).
+
+## Cost of an evaluation run (2026-12-14)
+
+Run 152012: smoke set, 20 cases, judge cache off, judge with 3 votes. Token counts come from the
+`usage` field of each Mistral response (`app/usage.py`). Prices are list prices, USD per 1M tokens
+(`config/pricing.yaml`).
+
+| Stage | Model | Calls | Input tokens | Output tokens | Cost |
+|---|---|---|---|---|---|
+| Judge | mistral-large-latest | 60 | 33,792 | 144,918 | $0.328 |
+| Answer | mistral-medium-latest | 22 | 67,459 | 3,821 | no published price; ≤ $0.055 even at the Large price |
+| Rewrite | mistral-small-latest | 2 | 634 | 66 | $0.0001 |
+| Embeddings | mistral-embed | 22 | 465 | – | ~$0 |
+
+- The judge is about 85–90% of the cost. Its output is ~2,400 tokens per call because mistral-large
+  reasons before answering, and each case gets 3 votes.
+- The whole run cost about $0.02 per case, so about $1.8 for the full 90 cases.
+- Contextualize only calls the model on multi-turn cases (2 of 20).
+- The Mistral docs mark Medium 3.5 (`mistral-medium-latest`) as deprecated since 2026-10-31. The
+  answer model has to be pinned before the Dify comparison.
+
+## P6 baseline, code version (run 154924, 2026-12-14)
+
+Full set, 90 cases, full graph with the mock CRM, judge mistral-large with 1 vote (same as the
+company `regression.py`). Result: OK 35/90 (39%), OK+PARTIEL 43%, critical 0.636,
+hit@8 0.885, p50 4.5 s. Cost $0.51 priced; the answer model has no published price.
+
+The 55 non-OK cases, classified. Invention checks come from `check_inventions` (run
+154924__inventions_1558), which is itself an LLM check and needs human confirmation.
+
+| Class | n | Cases | Next step |
+|---|---|---|---|
+| Extra details supported by the sources; the judge only sees the reference (correct=2) | 2 | FAQ13, COL03 | judge |
+| Same, essentials partly there (correct=1) | 21 | FAQ04, 06, 14, 20, 24, 27, 29, 34, 36, 38, 40–45, 48, 53, 65, MT01, MT03 | judge + shorter answers |
+| CRM figures the judge cannot see | 3 | DAT02, ACC01, ACC02 | judge (give it the API data) |
+| Routing errors | 7 | FAQ01, 03, 18, 21, 66, COL04 (→ acces); FAQ64 (→ compensation) | router |
+| Answer supported by the KB but contradicts or misses the reference | 11 | FAQ08, 17, 19, 49, 51, 54, 56, 57, 59, 60, STA02 | business review: KB or reference |
+| Real inventions | 5 | FAQ02, 12 (KB gaps filled in); FAQ28, 50, 61 | generation |
+| Missing essential point | 4 | FAQ23, 46, MT02, STA01 | generation / retrieval |
+| False refusals by the gate | 2 | FAQ25, FAQ68 | gate |
+
+About half of the KO verdicts (26 of 55) come from the judge seeing only the reference. They are
+not wrong answers. They are a measurement problem: a new judge prompt has to be applied to both
+versions, then validated against human labels, before any comparison.
+
+## Judge v2: reference judge + knowledge-base check (2026-12-14)
+
+`eval/kb_check.py`. When the reference judge flags an invention, a checker lists the claims absent
+from the reference and quotes their evidence. Passages come from the shared knowledge base,
+retrieved with the question and with the answer, never from the system under test, so Dify and
+code answers are checked against the same material. Code decides: a claim counts as supported
+only if its quote is found verbatim (ellipsis-aware) in a passage. The verdict mapping is
+unchanged (correct=2 and no invention → OK).
+
+Re-judge of run 154924 (`code_run_20261214_154924__rejudged_mistral_kb_20261214_1633`):
+
+| | Reference judge | + KB check |
+|---|---|---|
+| OK | 35/90 (39%) | 37/90 (41%) |
+| OK + PARTIEL | 43% | 70% |
+| Critical | 0.636 | 0.727 |
+
+- Out of 48 invention flags, 36 were lifted and 12 confirmed. The confirmed ones are mostly
+  misroutes to the access skill and CRM figures, which the KB cannot contain.
+- 24 verdicts changed: 22 KO → PARTIEL, 2 KO → OK (FAQ13, COL03).
+- The OK rate barely moves. Most answers keep correct=1 (essentials only partly there), so
+  verbosity and missing points remain the main gap.
+- Not yet validated: a 25-case human sheet (`eval/calibration/`, not committed) must agree with the
+  judge before v2 is used for the Dify comparison. The checker is itself an LLM: FAQ50 was a real
+  invention in the 1558 check and not in this one.

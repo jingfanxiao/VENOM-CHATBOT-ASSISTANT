@@ -1,0 +1,7 @@
+# Mistral API list prices, USD per 1M tokens, Standard tier.
+# Source: https://docs.mistral.ai/inference/pricing (read 2026-12-14). Update when prices change.
+# Keys are model names as requested by the code; ``served`` notes the version the price was read for.
+mistral-small-latest:   {input: 0.15, output: 0.60, served: "Mistral Small 4 (alias not confirmed by the docs)"}
+mistral-large-latest:   {input: 0.70, output: 2.10, served: "Mistral Large 4"}
+mistral-embed:          {input: 0.10, output: 0.0,  served: "Mistral Embed 23-12"}
+# mistral-medium-latest: no price published; the docs mark Medium 3.5 deprecated since 2026-10-31
