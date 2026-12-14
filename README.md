@@ -9,17 +9,72 @@ Design: [docs/01-architecture.md](docs/01-architecture.md) · evaluation: [docs/
 
 ## Run locally
 
+### First time only
+
 ```bash
-docker compose up -d db                      # PostgreSQL + pgvector
-cp .env.example .env                         # then set MISTRAL_API_KEY and DASHSCOPE_API_KEY
-python -m venv .venv && .venv/bin/pip install -e ".[dev]"
-.venv/bin/python -m scripts.seed             # mock CRM data (rerun before evaluations)
-.venv/bin/uvicorn mock_crm.main:app --port 8001
-.venv/bin/uvicorn app.api.main:app --port 8000
+cd ~/venom-assistant-code
+python3.11 -m venv .venv && .venv/bin/pip install -e ".[dev]"
+cp .env.example .env          # then set MISTRAL_API_KEY and DASHSCOPE_API_KEY yourself
 ```
 
-Open http://localhost:8000, pick a test user and ask a question. API docs: http://localhost:8000/docs
-and http://localhost:8001/docs (mock CRM).
+### Every time (after a computer restart)
+
+Two terminal windows stay open: one for the mock CRM, one for the assistant.
+
+1. Start Docker Desktop and wait until the whale icon in the menu bar stops moving:
+
+   ```bash
+   open -a Docker
+   ```
+
+2. Start the database (data is kept in a Docker volume across restarts):
+
+   ```bash
+   cd ~/venom-assistant-code && docker compose up -d db
+   ```
+
+3. Regenerate the mock CRM data. Account diagnosis counts days from today, so run it once a day:
+
+   ```bash
+   cd ~/venom-assistant-code && .venv/bin/python -m scripts.seed
+   ```
+
+4. Terminal 1, mock CRM (leave it open; ready at `Uvicorn running on http://127.0.0.1:8001`):
+
+   ```bash
+   cd ~/venom-assistant-code && .venv/bin/uvicorn mock_crm.main:app --port 8001
+   ```
+
+5. Terminal 2 (Cmd+T), assistant (leave it open; ready at `Application startup complete`):
+
+   ```bash
+   cd ~/venom-assistant-code && .venv/bin/uvicorn app.api.main:app --port 8000
+   ```
+
+Open http://localhost:8000, pick a test user and ask a question.
+
+- Health check: http://localhost:8000/health should return `{"status":"ok","checks":{"database":"ok","crm":"ok"}}`
+- API docs: http://localhost:8000/docs and http://localhost:8001/docs (mock CRM)
+
+### Stop
+
+Press Ctrl+C in both terminals. The database can keep running; to stop it:
+
+```bash
+cd ~/venom-assistant-code && docker compose stop db
+```
+
+### Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `Cannot connect to the Docker daemon` at step 2 | Docker Desktop is still starting; wait and retry |
+| `Address already in use` at step 4 or 5 | A previous server is still running: `lsof -i :8000` (or `:8001`), then `kill <PID>` |
+| `/health`: database error | Redo steps 1 and 2 |
+| `/health`: crm error | Terminal 1 was closed; redo step 4 |
+| Left panel shows "CRM simulé injoignable" | Same as above |
+| Reply "L'assistant est momentanément indisponible" | Read the logs in terminal 2; usually Mistral credit or network |
+| "Session expirée" | Tokens last 15 minutes; pick the user again in the left panel to log in again |
 
 ## Tests and evaluation
 
