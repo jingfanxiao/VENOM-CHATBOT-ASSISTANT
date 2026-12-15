@@ -9,7 +9,7 @@ from mistralai.client import Mistral
 from pydantic import BaseModel, Field
 
 from app.config import get_settings
-from app.llm import message_text
+from app.llm import message_text, mistral_client
 
 logger = logging.getLogger(__name__)
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "rewrite.txt"
@@ -26,7 +26,7 @@ class RewriteResult(BaseModel):
 def _get_client() -> Mistral:
     global _mistral_client
     if _mistral_client is None:
-        _mistral_client = Mistral(api_key=get_settings().mistral_api_key)
+        _mistral_client = mistral_client()
     return _mistral_client
 
 

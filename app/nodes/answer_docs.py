@@ -8,7 +8,7 @@ from typing import Any
 from mistralai.client import Mistral
 
 from app.config import get_settings
-from app.llm import message_text
+from app.llm import message_text, mistral_client
 from app.policy import fixed_reply
 from app.rag.grounding import verify
 from app.rag.rerank import RetrievedDocument
@@ -35,7 +35,7 @@ def _get_retriever() -> HybridRetriever:
 def _get_client() -> Mistral:
     global _mistral_client
     if _mistral_client is None:
-        _mistral_client = Mistral(api_key=get_settings().mistral_api_key)
+        _mistral_client = mistral_client()
     return _mistral_client
 
 

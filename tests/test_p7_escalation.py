@@ -413,3 +413,18 @@ def test_imperative_order_is_refused_even_when_the_router_says_docs() -> None:
     for question in ["Valider une vente prend combien de temps ?", "Modification de l'adresse e-mail : comment faire ?",
                      "Change d'adresse e-mail, que faire ?", "Comment annuler une vente ?"]:
         assert decide(docs, question, "salesman").target == "docs_skill", question
+
+
+def test_mistral_clients_retry_overload_errors() -> None:
+    from app.llm import RETRIES, mistral_client
+
+    client = mistral_client()
+    assert client.sdk_configuration.retry_config is RETRIES
+    assert RETRIES.retry_connection_errors and RETRIES.backoff.max_elapsed_time <= 15_000
+
+
+def test_pay_scale_is_refused_in_code_whatever_the_router_says() -> None:
+    docs = RouteResult(intent="docs")
+    for q in ["Où trouver le barème de rémunération ?", "Quelles sont les conditions de rémunération de mes ventes ?"]:
+        assert decide(docs, q, "salesman").reply_key == "compensation", q
+    assert decide(docs, "Les ventes hors zone sont-elles rémunérées ?", "salesman").target == "docs_skill"

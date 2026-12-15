@@ -455,3 +455,29 @@ code.
 | Route eval | 89/89 |
 | Escalation cases | 27/28 (EA02 router noise, now covered by the imperative rule) |
 | Offers on the 16 negatives | 0 |
+
+### Provider retries, "BO" abbreviation, pay scale in code (2026-12-15)
+
+Found by the owner while role-playing: "ok alors je voudrais contacter le bo" got "L'assistant est
+momentanément indisponible". Two causes:
+- **Mistral 503 "high load".** Every model call failed on the first error. All clients now come from
+  `app.llm.mistral_client()`, which retries 429, 500, 502, 503, 504 and connection errors with exponential
+  backoff (0.5 s to 4 s, at most 12 s in total) and has a 30 s timeout.
+- **"bo" was not understood.** The rewrite step turned it into "bureau commercial ENGIE / Venom pour vendre
+  des produits", so the router saw a sales question.
+  - The rewrite prompt now keeps the seller's words, lists the known abbreviations (BO, SBB, WC, FCC, PDL/PCE)
+    and never treats a request to reach a person as a follow-up.
+  - The router prompt gives "je voudrais contacter le BO" as a wants_human example.
+  - Now: "ok alors je voudrais contacter le bo" → offer; "Comment contacter le BO ?" → docs.
+
+Route eval showed FAQ62 "Où trouver le barème de rémunération ?" flipping (compensation 2 times out of 4).
+- The pay scale is never given, so it is now decided in code: `compensation_terms` (barème, grille de
+  rémunération, conditions de rémunération, combien je touche...).
+- On the regression set it matches only FAQ62, FAQ63 and PIE01, all three expected refusals.
+
+| Check | Result |
+|---|---|
+| Route eval | 88/89 (ACC01 router noise: acces 3 times out of 4, no change to its rules) |
+| Escalation cases | 28/28 |
+| Offers on the 16 negatives | 0 |
+| Tests | 168 passed |

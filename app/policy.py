@@ -66,6 +66,12 @@ def asks_what_to_do(text: str, policy: dict[str, Any] | None = None) -> bool:
     return any(re.search(rf"\b{re.escape(m)}\b", folded) for m in policy["procedure_question_markers"])
 
 
+def names_compensation(text: str, policy: dict[str, Any] | None = None) -> bool:
+    policy = policy or load_policy()
+    folded = " ".join(re.findall(r"[a-z]+", fold(text)))
+    return any(re.search(rf"\b{re.escape(w)}\b", folded) for w in policy["compensation_terms"])
+
+
 def is_greeting(text: str, policy: dict[str, Any] | None = None) -> bool:
     """Only greeting words ("bonjour", "salut, ça va ?"): a short hello is enough."""
     policy = policy or load_policy()
@@ -162,7 +168,7 @@ def decide(route: RouteResult, text: str, role: str, policy: dict[str, Any] | No
         return Decision("fixed_reply", key, reason="smalltalk")
 
     # 2. Never give commission amounts or the pay scale.
-    if route.asks_compensation:
+    if route.asks_compensation or names_compensation(text, policy):
         return Decision("fixed_reply", "compensation", reason="compensation")
 
     # 3. Write actions are never executed (the CRM API is read-only). The router must be

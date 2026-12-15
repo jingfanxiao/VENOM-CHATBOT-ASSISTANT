@@ -36,6 +36,9 @@ acces_procedure_words: [mot de passe, mdp, deverrouill, verrouill, reinitialis, 
 
 # Small talk (router intent "smalltalk"): these words make it thanks, anything else gets the
 # presentation of the assistant. Fixed replies: the assistant never improvises who it is.
+# The pay scale is never given, whatever the router says (it wavers on "Où trouver le barème
+# de rémunération ?"). Whether a kind of sale is paid at all stays a docs question.
+compensation_terms: [bareme, grille de remuneration, grille des commissions, conditions de remuneration, montant de ma commission, montant des commissions, combien je touche, combien je gagne]
 smalltalk_thanks_words: [merci, ok, okay, d accord, parfait, super, top, genial, nickel, c est clair, compris]
 # A message made only of these words is a greeting: a short hello, not the full presentation.
 smalltalk_greeting_words: [bonjour, salut, hello, coucou, bonsoir, hey, ca, va, comment, vas, tu, allez, vous, toi]

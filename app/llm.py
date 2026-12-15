@@ -1,8 +1,26 @@
-"""Helpers for Mistral chat responses."""
+"""Helpers for Mistral: one client factory with retries, and response parsing."""
 
 from typing import Any
 
+from mistralai.client import Mistral
+from mistralai.client.utils.retries import BackoffStrategy, RetryConfig
 from pydantic import BaseModel
+
+# Mistral answers 503 "high load" or 429 "rate limit" now and then: the SDK retries those
+# (and 500/502/504, connection errors) with exponential backoff, at most RETRY_BUDGET_MS
+# in total, so a seller waits a few seconds more instead of getting "indisponible".
+RETRY_BUDGET_MS = 12_000
+RETRIES = RetryConfig(
+    "backoff",
+    BackoffStrategy(initial_interval=500, max_interval=4_000, exponent=2.0, max_elapsed_time=RETRY_BUDGET_MS),
+    retry_connection_errors=True,
+)
+
+
+def mistral_client() -> Mistral:
+    from app.config import get_settings
+
+    return Mistral(api_key=get_settings().mistral_api_key, retry_config=RETRIES, timeout_ms=30_000)
 
 
 def message_text(message: Any) -> str:

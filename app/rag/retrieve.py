@@ -5,10 +5,10 @@ import os
 from typing import Any
 
 import sqlalchemy as sa
-from mistralai.client import Mistral
 from sqlalchemy import text
 
 from app.config import get_settings
+from app.llm import mistral_client
 from app.rag.rerank import BaseReranker, RetrievedDocument, get_reranker
 
 RRF_K = 60
@@ -71,7 +71,7 @@ class HybridRetriever:
     ) -> None:
         self.settings = get_settings()
         self.engine = sa.create_engine(self.settings.database_url)
-        self.client = Mistral(api_key=self.settings.mistral_api_key)
+        self.client = mistral_client()
         self.candidate_k = candidate_k
 
         if reranker is not None:

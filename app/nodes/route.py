@@ -13,7 +13,7 @@ from mistralai.client import Mistral
 from pydantic import ValidationError
 
 from app.config import get_settings
-from app.llm import message_text, strict_json_format
+from app.llm import message_text, mistral_client, strict_json_format
 from app.policy import decide
 from app.state import RouteResult
 
@@ -25,7 +25,7 @@ _mistral_client: Mistral | None = None
 def _get_client() -> Mistral:
     global _mistral_client
     if _mistral_client is None:
-        _mistral_client = Mistral(api_key=get_settings().mistral_api_key)
+        _mistral_client = mistral_client()
     return _mistral_client
 
 

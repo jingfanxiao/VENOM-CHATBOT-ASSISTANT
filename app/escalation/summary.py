@@ -5,12 +5,11 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from mistralai.client import Mistral
 from pydantic import BaseModel, Field
 
 from app.config import get_settings
 from app.escalation.redact import redact
-from app.llm import message_text
+from app.llm import message_text, mistral_client
 
 logger = logging.getLogger(__name__)
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "ticket_summary.txt"
@@ -25,7 +24,7 @@ def summarize(messages: list[dict[str, str]], fallback_question: str, client: An
     """Summarize the last turns. Never blocks the ticket: on any failure, the plain question."""
     transcript = "\n".join(f"{m.get('role')}: {m.get('content', '')}" for m in messages[-8:])
     try:
-        response = (client or Mistral(api_key=get_settings().mistral_api_key)).chat.complete(
+        response = (client or mistral_client()).chat.complete(
             model=get_settings().mistral_model_fast,
             messages=[{"role": "system", "content": PROMPT_PATH.read_text(encoding="utf-8")},
                       {"role": "user", "content": f"Conversation :\n{transcript}"}],
