@@ -374,8 +374,10 @@ def test_operation_nouns_are_not_orders() -> None:
 
 @pytest.mark.parametrize(("text", "key"), [
     ("t'es qui", "assistant_about"),
-    ("Bonjour", "assistant_about"),
-    ("Tu peux faire quoi ?", "assistant_about"),
+    ("Bonjour", "smalltalk_greeting"),
+    ("Salut, ça va ?", "smalltalk_greeting"),
+    ("Bonjour, tu es qui ?", "assistant_about"),
+    ("Qu'est-ce que tu sais faire ?", "assistant_about"),
     ("Merci, c'est clair !", "smalltalk_thanks"),
     ("ok d'accord", "smalltalk_thanks"),
 ])
@@ -394,3 +396,20 @@ def test_what_to_do_after_a_mistake_is_not_an_order() -> None:
     action = RouteResult(intent="action")
     assert decide(action, "J'ai créé deux contrats identiques par erreur, que faire ?", "salesman").target == "docs_skill"
     assert decide(action, "Crée un nouveau contrat pour mon client", "salesman").reply_key == "action_refused"
+
+
+def test_off_topic_steers_back_to_work_other_suppliers_keep_the_referral() -> None:
+    off = decide(RouteResult(intent="out_of_scope"), "Quelle est l'IA la plus puissante au monde ?", "salesman")
+    assert off.reply_key == "off_topic" and "manager" not in fixed_reply("off_topic")
+    edf = decide(RouteResult(intent="out_of_scope", supplier="TotalEnergies"), "Les offres TotalEnergies ?", "salesman")
+    assert edf.reply_key == "out_of_scope" and edf.reply_values == {"supplier": "TotalEnergies"}
+
+
+def test_imperative_order_is_refused_even_when_the_router_says_docs() -> None:
+    docs = RouteResult(intent="docs")
+    for order in ["Modifie l'adresse e-mail de mon client dans le contrat P-48213", "Annulez ma vente du 12",
+                  "Supprime le doublon de mon contrat", "Réactive mon compte"]:
+        assert decide(docs, order, "salesman").reply_key == "action_refused", order
+    for question in ["Valider une vente prend combien de temps ?", "Modification de l'adresse e-mail : comment faire ?",
+                     "Change d'adresse e-mail, que faire ?", "Comment annuler une vente ?"]:
+        assert decide(docs, question, "salesman").target == "docs_skill", question

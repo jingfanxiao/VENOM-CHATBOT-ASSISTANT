@@ -423,3 +423,35 @@ Route eval on the regression set showed two regressions from the P6 and P7 promp
 | Route eval | 89/89 (100%) |
 | Escalation cases | 28/28 |
 | Offers on the 16 negatives | 0 (was 1: thanks went to the docs skill) |
+
+### Narrower small talk, off-topic reply, imperative orders (2026-12-15)
+
+**Small talk was too wide.** The owner asked "est-ce que tu peux m'apprendre à vendre des produits ?" and got
+the presentation.
+- Cause: the example "tu peux faire quoi ?" pulled every "tu peux…" into small talk.
+- Fix: small talk is now only about the conversation or the assistant itself. As soon as a work topic is
+  named, the message goes to docs.
+- The question is now answered from doc 06 (sales techniques).
+
+**Small talk replies by case** (all fixed replies):
+- greeting only → `smalltalk_greeting` (short);
+- who are you / what can you do → `assistant_about`;
+- thanks → `smalltalk_thanks`.
+
+**Out of scope split in two:**
+- another supplier → `out_of_scope` (refer to the manager or the back-office);
+- off-topic (other AI tools, sport, weather) → `off_topic` (steers back to work, refers to nobody).
+
+**Imperative orders.** The router wavered on "Modifie l'adresse e-mail de mon client…": action 2 times out
+of 3, docs the third. Fix: a message that opens with an operation verb in the imperative is an order, in
+code.
+- Imperative forms only ("modifie", "annulez"), so the infinitive in a question ("Valider une vente prend
+  combien de temps ?") does not trigger it.
+- Checked on the regression set without the model: no turn starts with an order.
+
+| Check | Result |
+|---|---|
+| Real-model check | 17 sentences as expected |
+| Route eval | 89/89 |
+| Escalation cases | 27/28 (EA02 router noise, now covered by the imperative rule) |
+| Offers on the 16 negatives | 0 |

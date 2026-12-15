@@ -37,6 +37,8 @@ acces_procedure_words: [mot de passe, mdp, deverrouill, verrouill, reinitialis, 
 # Small talk (router intent "smalltalk"): these words make it thanks, anything else gets the
 # presentation of the assistant. Fixed replies: the assistant never improvises who it is.
 smalltalk_thanks_words: [merci, ok, okay, d accord, parfait, super, top, genial, nickel, c est clair, compris]
+# A message made only of these words is a greeting: a short hello, not the full presentation.
+smalltalk_greeting_words: [bonjour, salut, hello, coucou, bonsoir, hey, ca, va, comment, vas, tu, allez, vous, toi]
 
 escalation:
   confirm_before_ticket: true
@@ -104,6 +106,11 @@ fixed_replies:
     - vérifier si votre compte est actif, suspendu ou désaccrédité ;
     - transmettre votre question au back-office quand je ne peux pas y répondre.
     Je ne modifie aucune donnée dans le CRM et je ne communique pas les montants de commission. Quelle est votre question ?
+  smalltalk_greeting: >-
+    Bonjour ! Je suis l'assistant Venom. Quelle est votre question ?
+  off_topic: >-
+    Je suis là pour vous aider dans votre travail avec ENGIE : je ne réponds pas aux
+    questions générales. Avez-vous une question sur une vente, une procédure ou votre compte ?
   smalltalk_thanks: >-
     Avec plaisir ! N'hésitez pas si vous avez une autre question.
   service_unavailable: >-

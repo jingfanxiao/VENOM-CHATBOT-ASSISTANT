@@ -66,6 +66,28 @@ def asks_what_to_do(text: str, policy: dict[str, Any] | None = None) -> bool:
     return any(re.search(rf"\b{re.escape(m)}\b", folded) for m in policy["procedure_question_markers"])
 
 
+def is_greeting(text: str, policy: dict[str, Any] | None = None) -> bool:
+    """Only greeting words ("bonjour", "salut, ça va ?"): a short hello is enough."""
+    policy = policy or load_policy()
+    words = re.findall(r"[a-z]+", fold(text))
+    allowed = set(policy["smalltalk_greeting_words"])
+    return bool(words) and all(w in allowed for w in words)
+
+
+IMPERATIVE_ENDINGS = ("e", "ez")  # modifie, annulez; not the infinitive "valider" of a question
+
+
+def starts_with_order(text: str, policy: dict[str, Any] | None = None) -> bool:
+    """The message opens with an operation verb in the imperative: "Supprime le doublon..."."""
+    policy = policy or load_policy()
+    words = re.findall(r"[a-z]+", fold(text))
+    if not words:
+        return False
+    first = words[0]
+    return (first.endswith(IMPERATIVE_ENDINGS) and not first.endswith(NOUN_ENDINGS)
+            and any(first.startswith(verb) for verb in policy["action_verbs"]))
+
+
 NOUN_ENDINGS = ("ation", "ement", "ion")  # réactivation, annulation, changement: a topic, not an order
 
 
@@ -131,8 +153,13 @@ def decide(route: RouteResult, text: str, role: str, policy: dict[str, Any] | No
 
     # Greetings, thanks, "who are you": a fixed reply, no knowledge-base search (nothing to find).
     if route.intent == "smalltalk":
-        return Decision("fixed_reply", "smalltalk_thanks" if is_thanks(text, policy) else "assistant_about",
-                        reason="smalltalk")
+        if is_thanks(text, policy):
+            key = "smalltalk_thanks"
+        elif is_greeting(text, policy):
+            key = "smalltalk_greeting"
+        else:
+            key = "assistant_about"  # who are you, what can you do
+        return Decision("fixed_reply", key, reason="smalltalk")
 
     # 2. Never give commission amounts or the pay scale.
     if route.asks_compensation:
@@ -140,15 +167,21 @@ def decide(route: RouteResult, text: str, role: str, policy: dict[str, Any] | No
 
     # 3. Write actions are never executed (the CRM API is read-only). The router must be
     #    backed by an operation verb, otherwise the question goes to the knowledge base.
-    if route.intent == "action" and has_action_verb(text, policy) and not asks_what_to_do(text, policy):
+    # An imperative operation verb at the start is an order even if the router says otherwise
+    # (it wavers on "Modifie l'adresse e-mail de mon client...").
+    ordered = route.intent == "action" and has_action_verb(text, policy)
+    if (ordered or starts_with_order(text, policy)) and not asks_what_to_do(text, policy):
         return Decision("fixed_reply", "action_refused", reason="write_action")
 
     # 4. Other suppliers: only when ENGIE is not also named (FAQ03 names both).
     if outside and not inside:
         return Decision("fixed_reply", "out_of_scope", {"supplier": " / ".join(outside)}, reason="supplier")
     if route.intent == "out_of_scope":
-        supplier = route.supplier if route.supplier and route.supplier.upper() != "ENGIE" else "ce sujet"
-        return Decision("fixed_reply", "out_of_scope", {"supplier": supplier}, reason="router_out_of_scope")
+        # Another supplier: work-related, the manager or the back-office may know.
+        # Anything else (sport, other AI tools...): steer back to work, nobody to refer to.
+        if route.supplier and route.supplier.upper() != "ENGIE":
+            return Decision("fixed_reply", "out_of_scope", {"supplier": route.supplier}, reason="router_out_of_scope")
+        return Decision("fixed_reply", "off_topic", reason="off_topic")
 
     # 5. Role permissions on CRM data.
     if route.intent == "data":
