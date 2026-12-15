@@ -93,8 +93,27 @@ const input = document.getElementById("input");
 const send = document.getElementById("send");
 let token = null, conversationId = null;
 
+// The conversation lives in PostgreSQL (LangGraph checkpointer); the page only keeps its id,
+// per login, in sessionStorage: survives a refresh, gone when the tab is closed.
+const savedKey = (user) => "venom.conversation." + user;
+function setConversation(id) {
+  conversationId = id;
+  const user = document.getElementById("user").value;
+  if (id) sessionStorage.setItem(savedKey(user), id); else sessionStorage.removeItem(savedKey(user));
+}
+
+async function restore(user) {
+  const id = sessionStorage.getItem(savedKey(user));
+  if (!id) return;
+  const r = await fetch("/conversations/" + encodeURIComponent(id), { headers: { "Authorization": "Bearer " + token } });
+  if (!r.ok) { sessionStorage.removeItem(savedKey(user)); return; }  // expired, or not this seller's
+  conversationId = id;
+  for (const m of (await r.json()).messages) bubble(m.role === "user" ? "user" : "bot", m.content);
+}
+
 async function login() {
   const user = document.getElementById("user").value;
+  sessionStorage.setItem("venom.user", user);
   document.getElementById("who").textContent = "Connexion…";
   const r = await fetch("/dev/login?user=" + encodeURIComponent(user), { method: "POST" });
   if (!r.ok) { document.getElementById("who").textContent = "CRM simulé injoignable (port 8001)"; return; }
@@ -103,6 +122,7 @@ async function login() {
   conversationId = null;
   log.innerHTML = "";
   document.getElementById("who").textContent = `Connecté : ${info.login} (${info.role})`;
+  await restore(user);
 }
 
 function bubble(cls, text) {
@@ -169,7 +189,7 @@ async function stream(url, body) {
       const raw = buffer.slice(0, cut); buffer = buffer.slice(cut + 2);
       const event = /^event: (.*)$/m.exec(raw)?.[1];
       const data = JSON.parse(/^data: (.*)$/m.exec(raw)?.[1] || "null");
-      if (event === "meta") conversationId = data.conversation_id;
+      if (event === "meta") setConversation(data.conversation_id);
       if (event === "status") {
         const s = document.createElement("span"); s.textContent = data.label; steps.appendChild(s);
       }
@@ -211,7 +231,11 @@ input.addEventListener("keydown", (e) => {
 document.querySelectorAll(".examples button").forEach((b) =>
   b.addEventListener("click", () => { if (token && !send.disabled) ask(b.textContent); }));
 document.getElementById("user").addEventListener("change", login);
-document.getElementById("new").addEventListener("click", () => { conversationId = null; log.innerHTML = ""; });
+document.getElementById("new").addEventListener("click", () => { setConversation(null); log.innerHTML = ""; });
+const lastUser = sessionStorage.getItem("venom.user");
+if (lastUser && [...document.getElementById("user").options].some((o) => o.value === lastUser)) {
+  document.getElementById("user").value = lastUser;
+}
 login();
 </script>
 </body>
