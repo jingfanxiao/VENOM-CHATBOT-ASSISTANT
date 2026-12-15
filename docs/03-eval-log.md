@@ -397,3 +397,29 @@ Fixes:
 
 Remaining false offer: FAQ61 (a commission question). The router set `compliance_risk`, but it does not
 reproduce on every run.
+
+### Small talk and two routing regressions (2026-12-15)
+
+Found by the owner while role-playing a seller:
+- "t'es qui" was routed to out_of_scope, and "tu peux faire quoi ?" to the docs skill. The docs skill found
+  nothing, so the seller got "no information", and since P7 also a hand-over offer.
+- The P3 router had no intent for greetings, thanks or questions about the assistant.
+- Fix: router intent `smalltalk` with fixed replies in `config/policy.yaml`:
+  - `assistant_about` presents the assistant: who it is, what it can and cannot do;
+  - `smalltalk_thanks` answers thanks.
+  - A greeting followed by a work question keeps the question's intent.
+- Real-model check: 13 sentences, all as expected.
+
+Route eval on the regression set showed two regressions from the P6 and P7 prompt changes:
+- FAQ46 "J'ai créé deux contrats identiques par erreur, que faire ?" was refused as an order.
+  - "créé" matched the verb "cree".
+  - Fixed by `procedure_question_markers` ("que faire", "comment faire"...): with one of them, the message is
+    not an order.
+- FAQ63 "conditions de rémunération" went to docs after the FAQ58 change. The compensation flag now names
+  pay conditions.
+
+| Check | Result |
+|---|---|
+| Route eval | 89/89 (100%) |
+| Escalation cases | 28/28 |
+| Offers on the 16 negatives | 0 (was 1: thanks went to the docs skill) |

@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 MAX_HISTORY_MESSAGES = 20  # 10 turns kept in the checkpoint
 
-Intent = Literal["docs", "data", "acces", "action", "out_of_scope"]
+Intent = Literal["docs", "data", "acces", "action", "out_of_scope", "smalltalk"]
 
 
 class RouteResult(BaseModel):

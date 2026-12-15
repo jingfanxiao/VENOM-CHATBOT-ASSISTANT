@@ -370,3 +370,27 @@ def test_operation_nouns_are_not_orders() -> None:
     for order in ["Réactive mon compte s'il te plaît", "Peux-tu annuler ma vente du 12 novembre ?",
                   "Supprime le doublon de mon contrat", "Modifie l'adresse e-mail de mon client"]:
         assert decide(action, order, "salesman").reply_key == "action_refused", order
+
+
+@pytest.mark.parametrize(("text", "key"), [
+    ("t'es qui", "assistant_about"),
+    ("Bonjour", "assistant_about"),
+    ("Tu peux faire quoi ?", "assistant_about"),
+    ("Merci, c'est clair !", "smalltalk_thanks"),
+    ("ok d'accord", "smalltalk_thanks"),
+])
+def test_smalltalk_gets_a_fixed_reply_and_no_offer(text: str, key: str) -> None:
+    decision = decide(RouteResult(intent="smalltalk"), text, "salesman").as_dict()
+    assert (decision["target"], decision["reply_key"]) == ("fixed_reply", key)
+    assert escalation_reason(decision, "fixed", "salesman") is None
+
+
+def test_presentation_keeps_its_list_on_separate_lines() -> None:
+    about = fixed_reply("assistant_about")
+    assert about.startswith("Je suis l'assistant Venom") and about.count("\n- ") == 4
+
+
+def test_what_to_do_after_a_mistake_is_not_an_order() -> None:
+    action = RouteResult(intent="action")
+    assert decide(action, "J'ai créé deux contrats identiques par erreur, que faire ?", "salesman").target == "docs_skill"
+    assert decide(action, "Crée un nouveau contrat pour mon client", "salesman").reply_key == "action_refused"

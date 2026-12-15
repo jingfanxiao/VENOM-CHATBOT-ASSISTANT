@@ -54,6 +54,18 @@ def compliance_keywords_found(text: str, policy: dict[str, Any] | None = None) -
     return [k for k in policy["escalation"]["compliance_keywords"] if fold(k) in folded]
 
 
+def is_thanks(text: str, policy: dict[str, Any] | None = None) -> bool:
+    policy = policy or load_policy()
+    folded = " ".join(re.findall(r"[a-z]+", fold(text)))
+    return any(re.search(rf"\b{re.escape(w)}\b", folded) for w in policy["smalltalk_thanks_words"])
+
+
+def asks_what_to_do(text: str, policy: dict[str, Any] | None = None) -> bool:
+    policy = policy or load_policy()
+    folded = " ".join(re.findall(r"[a-z]+", fold(text)))
+    return any(re.search(rf"\b{re.escape(m)}\b", folded) for m in policy["procedure_question_markers"])
+
+
 NOUN_ENDINGS = ("ation", "ement", "ion")  # réactivation, annulation, changement: a topic, not an order
 
 
@@ -75,7 +87,8 @@ def is_procedure_question(text: str, policy: dict[str, Any] | None = None) -> bo
 
 def fixed_reply(key: str, **values: str) -> str:
     template = load_policy()["fixed_replies"][key]
-    return " ".join(template.split()).format(**values)
+    # Collapse spaces inside each line; keep the line breaks of literal (|) blocks.
+    return "\n".join(" ".join(line.split()) for line in template.splitlines()).format(**values)
 
 
 @dataclass
@@ -116,13 +129,18 @@ def decide(route: RouteResult, text: str, role: str, policy: dict[str, Any] | No
     if route.wants_human:
         return Decision("escalate", "escalation_offer", reason="wants_human")
 
+    # Greetings, thanks, "who are you": a fixed reply, no knowledge-base search (nothing to find).
+    if route.intent == "smalltalk":
+        return Decision("fixed_reply", "smalltalk_thanks" if is_thanks(text, policy) else "assistant_about",
+                        reason="smalltalk")
+
     # 2. Never give commission amounts or the pay scale.
     if route.asks_compensation:
         return Decision("fixed_reply", "compensation", reason="compensation")
 
     # 3. Write actions are never executed (the CRM API is read-only). The router must be
     #    backed by an operation verb, otherwise the question goes to the knowledge base.
-    if route.intent == "action" and has_action_verb(text, policy):
+    if route.intent == "action" and has_action_verb(text, policy) and not asks_what_to_do(text, policy):
         return Decision("fixed_reply", "action_refused", reason="write_action")
 
     # 4. Other suppliers: only when ENGIE is not also named (FAQ03 names both).

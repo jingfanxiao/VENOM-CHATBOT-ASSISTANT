@@ -25,12 +25,18 @@ input:
 
 # "action" refusals need an operation verb in the message (folded, prefix match):
 # a router that says "action" for a plain question cannot make the assistant refuse it.
+# ...unless the seller asks what to do: "j'ai créé un doublon, que faire ?" is a procedure question.
+procedure_question_markers: [que faire, que dois je faire, comment faire, comment je fais, comment puis je, comment dois je]
 action_verbs: [annul, modifi, supprim, reactiv, cree, creer, envoi, envoy, valid, change, efface, resili, desactiv, bloque, debloque, deverrouill]
 
 # An account check ("acces") is only for a seller blocked from selling. These words mark a
 # procedure question (passwords, locked logins, the CRM, the training): it goes to the
 # knowledge base even when the router says "acces".
 acces_procedure_words: [mot de passe, mdp, deverrouill, verrouill, reinitialis, lien, crm, formation, trailhead, okta]
+
+# Small talk (router intent "smalltalk"): these words make it thanks, anything else gets the
+# presentation of the assistant. Fixed replies: the assistant never improvises who it is.
+smalltalk_thanks_words: [merci, ok, okay, d accord, parfait, super, top, genial, nickel, c est clair, compris]
 
 escalation:
   confirm_before_ticket: true
@@ -90,6 +96,16 @@ fixed_replies:
   escalation_failed: >-
     Je n'ai pas pu transmettre votre demande. Réessayez dans quelques minutes ou
     adressez-vous à votre manager.
+  # Literal block (|-): the line breaks of the list are kept.
+  assistant_about: |-
+    Je suis l'assistant Venom, l'assistant interne des vendeurs ENGIE du réseau Venom. Je peux :
+    - répondre à vos questions sur les procédures et les règles ENGIE et Venom (souscription, statuts des contrats, Welcome Call, FCC, accréditation, zones de prospection…) ;
+    - vous donner vos ventes enregistrées dans le CRM (celles de votre équipe si vous êtes manager) ;
+    - vérifier si votre compte est actif, suspendu ou désaccrédité ;
+    - transmettre votre question au back-office quand je ne peux pas y répondre.
+    Je ne modifie aucune donnée dans le CRM et je ne communique pas les montants de commission. Quelle est votre question ?
+  smalltalk_thanks: >-
+    Avec plaisir ! N'hésitez pas si vous avez une autre question.
   service_unavailable: >-
     L'assistant est momentanément indisponible. Réessayez dans quelques minutes ou
     adressez-vous à votre manager.
