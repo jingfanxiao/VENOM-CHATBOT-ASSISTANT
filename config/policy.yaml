@@ -26,6 +26,11 @@ input:
 # a router that says "action" for a plain question cannot make the assistant refuse it.
 action_verbs: [annul, modifi, supprim, reactiv, cree, creer, envoi, envoy, valid, change, efface, resili, desactiv, bloque, debloque, deverrouill]
 
+# An account check ("acces") is only for a seller blocked from selling. These words mark a
+# procedure question (passwords, locked logins, the CRM, the training): it goes to the
+# knowledge base even when the router says "acces".
+acces_procedure_words: [mot de passe, mdp, deverrouill, verrouill, reinitialis, lien, crm, formation, trailhead, okta]
+
 escalation:
   confirm_before_ticket: true
   # Mentioned in the question → hand over to a human, never let the model answer.

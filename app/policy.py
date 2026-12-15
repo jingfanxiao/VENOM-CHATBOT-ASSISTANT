@@ -59,6 +59,13 @@ def has_action_verb(text: str, policy: dict[str, Any] | None = None) -> bool:
     return any(re.search(rf"(?<![a-z]){re.escape(v)}", folded) for v in policy["action_verbs"])
 
 
+def is_procedure_question(text: str, policy: dict[str, Any] | None = None) -> bool:
+    """Words that make an account question a procedure (docs), not an account check."""
+    policy = policy or load_policy()
+    folded = fold(text)
+    return any(re.search(rf"(?<![a-z]){re.escape(w)}", folded) for w in policy["acces_procedure_words"])
+
+
 def fixed_reply(key: str, **values: str) -> str:
     template = load_policy()["fixed_replies"][key]
     return " ".join(template.split()).format(**values)
@@ -119,7 +126,7 @@ def decide(route: RouteResult, text: str, role: str, policy: dict[str, Any] | No
         if perms["data"] == "self" and route.mentions_other_seller:
             return Decision("fixed_reply", "own_data_only", reason="other_seller")
         return Decision("data_skill", reason="data")
-    if route.intent == "acces":
+    if route.intent == "acces" and not is_procedure_question(text, policy):
         if not perms["access"]:
             return Decision("fixed_reply", "no_access_check", reason=f"role:{role}")
         return Decision("acces_skill", reason="acces")

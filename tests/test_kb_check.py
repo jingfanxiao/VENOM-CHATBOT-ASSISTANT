@@ -64,3 +64,42 @@ def test_no_check_when_the_judge_found_no_invention() -> None:
     kb = checker([])
     result = GroundedJudge(judge(invente=False, correct=2), kb)(CASE, ["Délai ?"], "14 jours.")
     assert kb.client.calls == 0 and result["verif_base"] == ""
+
+
+class QueryRetriever:
+    """Returns the status passage only when searched with the claim itself."""
+
+    STATUS = "Annulation partielle : le contrat était un Dual, mais le client a supprimé une énergie."
+
+    def retrieve(self, query: str, top_k: int = 8) -> list:
+        docs = [SimpleNamespace(content=PASSAGE, source_file="kb/Retractation.md")]
+        if query.startswith("Annulation partielle"):
+            docs.append(SimpleNamespace(content=self.STATUS, source_file="kb/Statuts.md"))
+        return docs
+
+
+class SequenceClient(FakeClient):
+    def __init__(self, *answers: list[dict]) -> None:
+        super().__init__([])
+        self._answers = [json.dumps({"affirmations": a}) for a in answers]
+
+    def _complete(self, **kwargs):
+        content = self._answers[min(self.calls, len(self._answers) - 1)]
+        self.calls += 1
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+
+
+def test_unsupported_claim_is_searched_again_on_its_own() -> None:
+    claim = "Annulation partielle : un Dual dont le client a supprimé une énergie"
+    first = [{"affirmation": claim, "statut": "non_soutenu", "preuve": ""}]
+    second = [{"affirmation": claim, "statut": "soutenu", "preuve": "le client a supprimé une énergie"}]
+    kb = KBChecker(SequenceClient(first, second), "m", QueryRetriever(), cache_path=None)
+    result = GroundedJudge(judge(invente=True), kb)(CASE, ["Statut ?"], "Le statut est : Annulation partielle.")
+    assert kb.client.calls == 2 and result["invente"] is False and result["verif_base"] == "ajout_soutenu"
+
+
+def test_crm_details_of_data_answers_are_not_checked_in_the_kb() -> None:
+    kb = checker([])
+    case = dict(CASE, categorie="data")
+    result = GroundedJudge(judge(invente=True, correct=2), kb)(case, ["Mes ventes ?"], "3 ventes : ...")
+    assert kb.client.calls == 0 and result["invente"] is False and result["verif_base"] == "donnees_crm"

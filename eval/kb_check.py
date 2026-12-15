@@ -59,6 +59,7 @@ Réponds uniquement en JSON :
 """
 
 STATUSES = ("soutenu", "non_soutenu", "citation")
+CRM_CATEGORIES = ("data", "acces")
 SUPPORTED_CLASSES = ("ajout_soutenu", "citation_seule", "aucun_ajout")
 _SOURCE_SUFFIX = re.compile(r"\s*(?:\((?:[^()]*(?:Venom|Engie|ENGIE|extrait|Document)[^()]*)\)|[—–-]+\s*extrait.*)$",
                             re.IGNORECASE)
@@ -114,8 +115,34 @@ class KBChecker:
                 seen.setdefault(doc.content, f"[{doc.source_file.split('/')[-1]}]\n{doc.content}")
         return list(seen.values())
 
+    def claim_passages(self, claims: list[str], known: list[str], per_claim: int = 3) -> list[str]:
+        """Passages retrieved with each unsupported claim, not already in ``known``."""
+        seen = set(known)
+        extra: list[str] = []
+        for claim in claims:
+            for doc in self.retriever.retrieve(query=claim[:500], top_k=per_claim):
+                text = f"[{doc.source_file.split('/')[-1]}]\n{doc.content}"
+                if text not in seen:
+                    seen.add(text)
+                    extra.append(text)
+        return extra
+
     def check(self, case: dict[str, str], questions: list[str], answer: str) -> dict[str, Any]:
+        """First pass with the question and answer passages. A claim found unsupported is
+        searched again on its own: a long answer used as one query can miss the passage
+        of a single detail. The second pass sees both sets of passages."""
         passages = self.passages(questions, answer)
+        result = self._check_once(case, questions, answer, passages)
+        unsupported = [c["affirmation"] for c in result["claims"] if c["statut"] == "non_soutenu"]
+        if result["classe"] == "invention_reelle" and unsupported:
+            extra = self.claim_passages(unsupported, passages)
+            if extra:
+                result = self._check_once(case, questions, answer, passages + extra)
+                result["passes"] = 2
+        return result
+
+    def _check_once(self, case: dict[str, str], questions: list[str], answer: str,
+                    passages: list[str]) -> dict[str, Any]:
         prompt = CHECK_PROMPT.format(
             questions="\n".join(f"- {q}" for q in questions),
             reference=case.get("reponse_reference") or "(aucune)",
@@ -178,6 +205,13 @@ class GroundedJudge:
         judgment["invente_reference"] = judgment.get("invente", False)
         judgment["verif_base"] = ""
         if not judgment.get("invente") or judgment.get("correct", -1) == -1:
+            return judgment
+        if case.get("categorie") in CRM_CATEGORIES:
+            # The details of these answers (dates, sellers, products) come from the seller's
+            # CRM record, not from the knowledge base: they cannot be checked there. A wrong
+            # figure contradicts the reference and already lowers "correct".
+            judgment["verif_base"] = "donnees_crm"
+            judgment["invente"] = False
             return judgment
         result = self.checker.check(case, questions, answer)
         judgment["verif_base"] = result["classe"]

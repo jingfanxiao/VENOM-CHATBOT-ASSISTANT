@@ -178,3 +178,13 @@ def test_gate_metrics(tmp_path) -> None:
         "unanswerable_cases": 2, "blocked": 1, "blocked_or_partial": 2, "partial_on_unanswerable": 1,
         "answerable_cases": 2, "false_refusals": ["FAQ64"],
     }
+
+
+def test_quote_joining_two_non_adjacent_sentences_is_checked_sentence_by_sentence():
+    passage = ("- Si le vendeur a créé deux contrats identiques, il peut annuler le contrat en double.\n"
+               "- Si personne ne s'aperçoit du doublon, il faut attendre ENGIE.\n"
+               "- Pour éviter les doublons : toujours rechercher le client dans Partner Co.")
+    assert quote_in_passage("Si le vendeur a créé deux contrats identiques, il peut annuler le contrat en double. "
+                            "Pour éviter les doublons : toujours rechercher le client dans Partner Co.", passage)
+    assert not quote_in_passage("Si le vendeur a créé deux contrats identiques, il peut annuler le contrat en double. "
+                                "Le back-office supprime ensuite le doublon automatiquement.", passage)

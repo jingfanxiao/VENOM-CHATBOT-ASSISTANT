@@ -21,10 +21,11 @@ OUT_DIR = Path("eval/calibration")
 LABELS = ("OK", "PARTIEL", "KO")
 
 
-def build(run_csv: Path, n: int, seed: int = 7) -> Path:
+def build(run_csv: Path, n: int, seed: int = 7, exclude: set[str] | None = None) -> Path:
     rows = list(csv.DictReader(run_csv.open(encoding="utf-8-sig"), delimiter=";"))
     cases = {c["id"]: c for c in load_cases(Path("eval/tests_regression.csv"))}
-    rows = [r for r in rows if r.get("categorie") not in ("data", "acces")]  # the judge cannot see CRM data
+    rows = [r for r in rows if r.get("categorie") not in ("data", "acces")  # the judge cannot see CRM data
+            and r["id"] not in (exclude or set())]  # a held-out check needs cases never used to tune the judge
     strata: dict[str, list[dict[str, str]]] = defaultdict(list)
     for r in rows:
         strata[f"{r['verdict']}|{r.get('verif_base', '')}"].append(r)
@@ -82,11 +83,16 @@ def main() -> None:
     parser.add_argument("run_csv", type=Path, nargs="?")
     parser.add_argument("--n", type=int, default=25)
     parser.add_argument("--score", type=Path, default=None)
+    parser.add_argument("--exclude", type=Path, nargs="*", default=[],
+                        help="Sheets whose cases are left out (held-out validation).")
+    parser.add_argument("--seed", type=int, default=7)
     args = parser.parse_args()
     if args.score:
         score(args.score)
     elif args.run_csv:
-        print(f"Sheet: {build(args.run_csv, args.n)}  (fill the 'humain' column; do not open the _key file)")
+        exclude = {r["id"] for s in args.exclude
+                   for r in csv.DictReader(s.open(encoding="utf-8-sig"), delimiter=";")}
+        print(f"Sheet: {build(args.run_csv, args.n, args.seed, exclude)}  (fill the 'humain' column; do not open the _key file)")
     else:
         parser.error("give a run CSV, or --score SHEET")
 

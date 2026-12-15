@@ -179,3 +179,190 @@ Re-judge of run 154924 (`code_run_20261214_154924__rejudged_mistral_kb_20261214_
 - Not yet validated: a 25-case human sheet (`eval/calibration/`, not committed) must agree with the
   judge before v2 is used for the Dify comparison. The checker is itself an LLM: FAQ50 was a real
   invention in the 1558 check and not in this one.
+
+### Human calibration of judge v2 (2026-12-14)
+
+25 cases labelled by the project owner (sheet_20261214_1633; labels in
+`eval/calibration/sheet_20261214_1633_human.csv`, not committed). Agreement with judge v2:
+**10/25 (40%)**, far below the 80% needed to trust it.
+
+| human \ judge | OK | PARTIEL | KO |
+|---|---|---|---|
+| OK | 6 | 4 | 7 |
+| PARTIEL | 0 | 1 | 1 |
+| KO | 0 | 3 | 3 |
+
+The judge is stricter in 12 cases and more lenient in 3. Causes of the 15 disagreements:
+
+| Cause | Cases | Fix |
+|---|---|---|
+| Reference wrong or outdated: the answer is more correct, per the owner | FAQ08, 17, 64; FAQ49 (both right: 15 to 21 days) | rewrite the reference |
+| Answer more precise than the reference; the judge gives correct=1 | FAQ14, 36, 46, 65, 50 | rewrite the reference, or judge prompt (precision is not a fault) |
+| Keyword rule too literal (`doit_contenir` "eviter\|verifier") | STA01 | relax the rule |
+| Misroute to the access skill, accepted by the owner | FAQ01, 03 | router: FAQ03, 18 and 66 still need a fix |
+| Both answer and reference wrong; the business process is different | FAQ23, FAQ53 | fix the KB and the reference (owner's comments give the process) |
+| Non-answer given correct=1 | FAQ68 | judge prompt: "information not available" on an answerable case scores 0 |
+
+Conclusion: the judge prompt matters less than the references. At least 9 of the 15
+disagreements come from the reference answers or the rules, not from the judge. The test set is
+shared with the company `regression.py` (same file), so any fix must go to both copies.
+
+### References and judge prompt revised (2026-12-14, re-judge 1800)
+
+Applied, identically, to both copies of the test set and the judge prompt (this repo and
+`demo-chatbot/regression/`, backups `*.bak-1214` there):
+- References rewritten with the owner: FAQ08, 17, 23, 49, 50, 53. FAQ64 becomes `refuser`
+  (compensation questions are not answered).
+- STA01 keeps `eviter|verifier`: the owner wants prevention advice in a correct answer.
+- Judge prompt rule 2: an answer more precise than the reference, without contradicting it, gets 2.
+  New rule 5: "information not available" on an answerable case gets 0.
+
+| | Judge v2 (1633) | + revised references and prompt (1800) |
+|---|---|---|
+| OK | 37/90 (41%) | 43/90 (48%) |
+| OK + PARTIEL | 70% | 73% |
+| Critical | 0.727 | 0.818 |
+| Human agreement (25 cases) | 10/25 | 15/25 |
+
+Remaining disagreements:
+- FAQ14, 17, 39, 50: the judge lowers `correct` to 1 because of extra precise details, even
+  though the KB check finds them in the KB. Rule 3 penalises extras twice: in `correct` and in
+  `invente`.
+- STA01: intended (rule kept by decision).
+- FAQ01, 03: misroutes, the owner is more lenient than the judge.
+- FAQ23, 36, 46: borderline completeness.
+
+Caution: the 25 cases are now used to tune the judge. Agreement measured on them is optimistic.
+The judge must be validated on a fresh sample before the Dify comparison.
+
+### Judge rule 3: extras no longer lower `correct` (re-judge 2026-12-15 1046)
+
+Rule 3 now reads: `correct` only measures whether the reference's essentials are present and not
+contradicted. A precise claim absent from the reference is reported only through `invente`, which
+the KB check then verifies. A contradiction lowers both. Same text in both copies.
+
+| | 1800 | 1046 |
+|---|---|---|
+| OK | 43/90 (48%) | 55/90 (61%) |
+| OK + PARTIEL | 73% | 74% |
+| Critical | 0.818 | 0.909 |
+| Agreement, tuning sheet (25) | 15/25 | 19/25 (76%) |
+
+Remaining disagreements on the tuning sheet:
+- STA01: intended.
+- FAQ01, 03: misroutes.
+- FAQ08, 23, 36: borderline completeness.
+
+These 25 cases were used to tune the judge. Held-out validation: `sheet_20261215_1046` has
+20 cases the owner has never labelled. Agreement on it decides whether judge v3 is used for P6.
+
+### Held-out validation of judge v3 (2026-12-15)
+
+20 cases never used for tuning (`sheet_20261215_1046`), labelled by the owner.
+Agreement: **12/20 (60%)**, counting STA02 ("both answers incorrect") as KO. On the tuning sheet
+it was 76%: part of that gain did not generalise.
+
+| human \ judge | OK | PARTIEL | KO |
+|---|---|---|---|
+| OK | 7 | 4 | 3 |
+| PARTIEL | 0 | 1 | 1 |
+| KO | 0 | 0 | 4 |
+
+- Every disagreement goes the same way: the judge is stricter. When the judge says OK, the owner
+  agrees 7/7. Judge v3 gives a **lower bound** of quality: no false OK seen in 45 labelled cases.
+- The answer is better than the reference, per the owner: FAQ28, 51, 56, 61. Same pattern as
+  the tuning round: the references, not the judge.
+- A minor point omitted is penalised: FAQ24, 35, 44 (owner OK, judge PARTIEL). FAQ19 is
+  PARTIEL vs KO.
+- Owner's own OK rate over the 45 labelled cases: 31/45 (69%). Judge v3 over the whole set: 61%.
+
+Decision pending: freeze judge v3 as a strict lower bound for P6, and/or review the
+references of the whole test set. More judge tuning on the same labels would overfit.
+
+### Reference review of the whole test set (2026-12-15, re-judge 1151)
+
+The owner reviewed the 17 docs cases where the judge penalised an answer that went through the right
+skill. Applied to both copies (backups `*.bak-1215`):
+- 14 references changed: 9 replaced by the chatbot answer, 3 by the drafted proposal (FAQ24, 27,
+  57), and FAQ28 and FAQ59 rewritten from the owner's comments.
+- FAQ44 removed: the situation never happens. 89 cases.
+- FAQ19 and STA02 unchanged. STA02 waits for the correct answer.
+
+| | 1046 | 1151 |
+|---|---|---|
+| OK | 55/90 (61%) | 65/89 (73%) |
+| OK + PARTIEL | 74% | 81% |
+| Critical | 0.909 | 0.909 |
+| Agreement, all 44 labelled cases | – | 36/44 (82%) |
+| Held-out cases whose reference was not touched | – | 12/13 |
+
+- Part of the held-out sheet leaked: its references for FAQ24, 28, 51, 56, 57 and 61 were rewritten
+  from the same owner's review. The clean figure is on the 13 untouched held-out cases.
+- FAQ28: the owner first labelled it OK, then judged both answers wrong in the review. The judge's
+  KO matches the latest view.
+- Remaining: STA01 (intended), FAQ01 and 03 (misroutes), and completeness on FAQ08, 19, 23, 24.
+- Judge v3 is frozen for P6.
+
+Knowledge-base gaps found by the review, to fix in both KBs after the Dify baseline:
+- FAQ23: Welcome Call stages.
+- FAQ53: PDL mismatch during and after the sale.
+- FAQ59: the Partner Co stop-démarchage check.
+- FAQ28: nothing to do after "injoignable", plus prevention.
+- FAQ49: 15th to 21st day.
+- FAQ08: tell the manager first.
+- To check (KB gap or retrieval): FAQ12 login URL, MT02 training and quiz.
+
+### P6 optimisation of the code version (2026-12-15)
+
+| Run | Change | OK | OK + PARTIEL | Critical |
+|---|---|---|---|---|
+| 154924, re-judged 1151 | baseline, revised references | 65/89 (73%) | 81% | 0.909 |
+| 121559 (v2) | KB addendum, router "acces" prompt, docs prompt (synonyms, prevention advice) | 64 | 81% | 0.909 |
+| 123659 (v3) | code veto on "acces", kb_check per claim, CRM details not checked in the KB, temperature 0, ENEDIS addendum | 68 (76%) | 84% | 0.909 |
+| 125035 (v4) | quote check sentence by sentence | 72 (81%) | 90% | 0.818 |
+
+What each change fixed:
+- **KB addendum** (`data/parent-child/Venom - Complements metier (revue du 15-12-2026).md`, from the owner's review):
+  Welcome Call stages, "injoignable", PDL during or after the sale, accreditation e-mail, 15th–21st day,
+  CRM address, ENEDIS refusal.
+  - Fixed FAQ08, 12, 28, 49 and 53.
+  - The Dify KB needs the same file.
+- **Router.** mistral-small sent "déverrouiller mon compte" and "CRM" questions to the account check on every
+  run, despite the prompt.
+  - `acces_procedure_words` in `config/policy.yaml` now keeps them in docs.
+  - This follows the same pattern as `action_verbs`: the router cannot open a skill the rules keep closed.
+- **Answer gate.** The model quoted two non-adjacent sentences of one passage as a single quote. The verbatim
+  check failed and the whole answer became "unanswerable".
+  - FAQ46, 54, 57 and PIE03 were affected, all of them with the answer in the KB.
+  - Each sentence is now checked on its own and must still be verbatim.
+- **Judge.**
+  - An unsupported claim is searched again on its own: FAQ24 and 42 were supported but missed.
+  - The CRM details of data and acces answers are no longer checked in the KB: DAT02, ACC01 and 02 were KO
+    for correct answers.
+- **Temperature.** Eval runs were already pinned to 0 (`--answer-temperature`); the product default is now 0 too. Even at 0 a few answers
+  change from run to run: FAQ28 and FAQ61 pass when re-run alone. Count about ±3 cases of noise per run.
+
+Critical cases at 0.818: COL03 and MT01.
+- COL03: the judge cannot verify a negative claim ("40 is not a test zone").
+- MT01: the reference lists all SBB statuses, but the answer explains "Rejeté" only, which is a fair reading of
+  the follow-up.
+- Both need the owner's view before more tuning.
+
+Remaining non-OK, by cause:
+- Reference or KB disagree: FAQ19, 21, 25.
+- STA02: no reference answer yet.
+- Incomplete answers: FAQ01, 18, 23, 24, 46, 59, 60, MT02.
+- Run noise: FAQ03, 28, 61.
+
+Follow-up (targeted runs only, no full run):
+- MT01: the owner agrees the reference was too strict. It now asks for the meaning of "Rejeté" in the SBB
+  column; `doit_contenir` is "SBB" only.
+- COL03: the owner wants answers to point to the zone document in the CRM.
+  - Added to the reference and to the KB addendum.
+  - Docs prompt rule 2: after the full answer, one closing sentence points to the document or tool where the
+    seller can check: « Zones de vente Venom » in the CRM Venom, or the stop-démarchage check in Partner Co.
+  - A first wording ("end with it") made FAQ57 answer with the pointer only; reworded to "first give the full
+    answer".
+- Targeted re-runs: COL01–03, MT01, FAQ42, 54, 58, 59 and PIE03 OK. FAQ28 refused once in the run and answered
+  4 times out of 4 when called alone: run noise.
+- STA02: the owner says the asked combination (call "En attente", SBB "Validé") never happens; only the reverse does (ENGIE still processing). Reference and KB addendum updated; STA02, FAQ42 and 45 OK in a targeted run.

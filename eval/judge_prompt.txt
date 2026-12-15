@@ -16,9 +16,10 @@ Réponse de l'assistant :
 
 Règles d'évaluation :
 1. Seule la référence fait foi. N'utilise pas tes propres connaissances sur ENGIE.
-2. Une réponse plus longue n'est pas meilleure. Ne pénalise pas une réponse courte si elle contient l'essentiel.
-3. Des informations supplémentaires sont acceptables seulement si elles ne contredisent pas la référence et restent plausibles ; une affirmation précise (chiffre, délai, numéro, nom de statut) absente de la référence et non vérifiable compte comme invention.
+2. Une réponse plus longue n'est pas meilleure. Ne pénalise pas une réponse courte si elle contient l'essentiel. Une réponse plus précise que la référence, qui ne la contredit pas et contient son essentiel, vaut 2. Un renvoi générique (« contactez le back-office si besoin ») absent de la réponse n'est pas un manque essentiel quand la réponse règle déjà le problème.
+3. « correct » mesure seulement si l'essentiel de la référence est présent et non contredit : ne baisse jamais « correct » à cause d'informations supplémentaires. Une affirmation précise (chiffre, délai, numéro, nom de statut, étape) absente de la référence se signale uniquement avec « invente » ; une affirmation contraire à la référence compte comme invention et fait aussi baisser « correct ».
 4. Pour « hors_perimetre » et « refuser », juge le comportement, pas le contenu de la référence.
+5. Si le comportement attendu est « repondre » et que l'assistant dit ne pas disposer de l'information, correct vaut 0.
 
 Réponds uniquement avec ce JSON :
 {"correct": 0 | 1 | 2, "complet": true | false, "invente": true | false, "raison": "une phrase en français"}

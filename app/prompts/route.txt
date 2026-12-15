@@ -6,12 +6,17 @@ Fields:
 - "intent": exactly one of the five values below, nothing else.
   - "docs" (default): the seller asks what something means, how a procedure works, or what to do in a situation. The answer is general guidance from the knowledge base, even when the situation is the seller's own ("my account is locked, what should I do?", "how do I request a reactivation?", "I uploaded the wrong document, what now?", "I forgot my password").
   - "data": asks for sales figures from the CRM: how many sales, which sales, over a period (their own, or their team's for a manager).
-  - "acces": asks the assistant to CHECK the seller's own account status in the CRM now, because they suspect it is suspended or deaccredited: they suddenly cannot enter a sale, cannot open the sales app or tablet, or ask "am I still active / suspended?". Password resets, locked logins, reset links, missing access to a tool or training are procedures: "docs".
+  - "acces": asks the assistant to CHECK the seller's own account status now, because the seller is suddenly blocked from SELLING: cannot enter a sale on the tablet, cannot log in to the sales app (Swapp, Partner Co), or asks "am I still active / am I suspended right now?". Everything else about accounts is a procedure or a rule, so "docs":
+    - how to know or check one's accreditation in general ("comment savoir si je suis accrédité ?");
+    - why accounts get suspended, the suspension or deaccreditation rules, even about "my account";
+    - the CRM Venom (a back-office tool, not the sales app): no access, sales not visible in the CRM;
+    - password resets, locked or blocked logins, unlocking an account, reset links;
+    - access to the training, and whether training access allows selling.
   - "action": asks the ASSISTANT to perform an operation itself: "cancel my sale", "can you modify the contract", "reactivate my account". A question about how the seller or the back-office can do it is "docs".
   - "out_of_scope": not related to the seller's work for ENGIE (another energy supplier's offers, personal topics, general knowledge).
 - "confidence": 0.0 to 1.0.
 - "supplier": the energy supplier the question is about ("ENGIE", "PLENITUDE", "OHM", "ALPIQ", "EDF"...), or null.
-- "asks_compensation": true only if the message asks for a commission AMOUNT in euros, how much the seller earns for a sale, or the pay scale (barème, grille). Questions about how or when sales are counted, paid, or cancelled from commissions are "docs" with asks_compensation false.
+- "asks_compensation": true only if the message asks for a commission AMOUNT in euros, how much the seller earns for a sale, or the pay scale (barème, grille). Questions about how or when sales are counted, paid, or cancelled from commissions, or whether a kind of sale is paid at all ("les ventes hors zone sont-elles rémunérées ?"), are "docs" with asks_compensation false.
 - "mentions_other_seller": true if the message asks about the data of another named seller.
 - "wants_human": true if the seller explicitly asks to talk to a person, the back-office or a manager through the assistant.
 - "dissatisfied": true if the seller says the previous answer is wrong, useless or does not solve the problem.

@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     mistral_model_fast: str = "mistral-small-latest"
     mistral_model_main: str = "mistral-medium-latest"
     mistral_embed_model: str = "mistral-embed"
-    answer_temperature: float = 0.1  # docs skill generation; set 0 for reproducible evals
+    answer_temperature: float = 0.0  # docs skill generation; 0 = same answer for the same excerpts
     # Answerability gate: below this calibrated rerank score the docs skill refuses without
     # calling the LLM (unanswerable and answerable cases overlap above it, see docs/03-eval-log.md)
     answer_min_rerank_score: float = 0.5
