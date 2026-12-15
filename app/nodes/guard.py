@@ -89,14 +89,13 @@ def check_output(answer: str) -> tuple[str, list[str]]:
 def output_guard_node(state: dict[str, Any]) -> dict[str, Any]:
     """Last node of every turn: check the reply, then append the turn to the history."""
     answer, flags = check_output(state.get("answer") or "")
-    update: dict[str, Any] = {
-        "answer": answer,
-        "output_flags": flags,
-        "messages": [
-            {"role": "user", "content": state.get("query", "")},
-            {"role": "assistant", "content": answer},
-        ],
-    }
+    messages = [{"role": "user", "content": state.get("query", "")}]
+    if answer:  # empty when the turn only offers a hand-over (compliance, explicit request)
+        messages.append({"role": "assistant", "content": answer})
+    offer = state.get("escalation") or {}
+    if offer.get("status") == "offered":
+        messages.append({"role": "assistant", "content": offer["text"]})
+    update: dict[str, Any] = {"answer": answer, "output_flags": flags, "messages": messages}
     if state.get("standalone_query"):
         update["last_standalone_query"] = state["standalone_query"]
     return update

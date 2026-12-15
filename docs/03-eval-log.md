@@ -366,3 +366,34 @@ Follow-up (targeted runs only, no full run):
 - Targeted re-runs: COL01–03, MT01, FAQ42, 54, 58, 59 and PIE03 OK. FAQ28 refused once in the run and answered
   4 times out of 4 when called alone: run noise.
 - STA02: the owner says the asked combination (call "En attente", SBB "Validé") never happens; only the reverse does (ENGIE still processing). Reference and KB addendum updated; STA02, FAQ42 and 45 OK in a targeted run.
+
+## P7: hand-over detection (2026-12-15)
+
+`eval/escalation_eval.py` runs the real contextualize and route models with the deterministic policy.
+- Cases: `eval/escalation/cases.csv`, 44 synthetic cases.
+  - 28 should get an offer: 8 explicit requests, 8 complaints after an answer, 8 sensitive cases,
+    4 CRM operations.
+  - 16 should not: procedure questions about the back-office, réclamations or abus de faiblesse, thanks,
+    follow-ups.
+- False offers are also measured on the first message of each regression case.
+
+| Run | Right reason | Offer at all | Offers on negatives | False offers, regression set |
+|---|---|---|---|---|
+| first | 24/28 (86%) | 26/28 | 3/16 | 0/89 |
+| after fixes | **28/28 (100%)** | 28/28 | 1/16 | **1/89 (1.1%)** |
+
+Fixes:
+- **Compliance keywords split.** The router alone caught all 8 sensitive cases. The keywords fired on general
+  questions ("Qu'est-ce que l'abus de faiblesse ?", "Comment un client fait une réclamation ?"), which the
+  KB covers.
+  - "avocat", "plainte" and "désaccréditation contestée" still hand over on their own.
+  - "abus de faiblesse", "réclamation" and "litige" need the router's `compliance_risk`.
+- **The router sees the message as written.** The rewritten question turns "ça ne répond pas à ma question"
+  into the previous question, which hides the complaint.
+- **"Dissatisfied" is checked before "wants human"** when there is a previous answer.
+- **Operation nouns are not orders.** "réactivation" matched the verb prefix "reactiv", so "Quel est le
+  rôle du back-office dans une réactivation ?" would have been refused. This was a P3 rule bug, now fixed.
+  - Measured after this fix by unit test only. The remaining negative was that case; the eval was not re-run.
+
+Remaining false offer: FAQ61 (a commission question). The router set `compliance_risk`, but it does not
+reproduce on every run.

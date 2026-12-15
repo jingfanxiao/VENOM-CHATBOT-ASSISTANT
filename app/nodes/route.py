@@ -56,8 +56,18 @@ def classify(text: str, client: Mistral | None = None) -> RouteResult:
         return RouteResult(reason="fallback:invalid_output", intent="docs", confidence=0.0)
 
 
+def router_input(query: str, standalone: str | None) -> str:
+    """The router reads the rewritten question for the intent, and the message as written
+    for the flags: "ça ne répond pas à ma question" is rewritten into the previous
+    question, which would hide the complaint."""
+    query = query.strip()
+    if not standalone or standalone.strip() == query:
+        return query
+    return f"Message du vendeur : {query}\nQuestion reformulée : {standalone.strip()}"
+
+
 def route_node(state: dict[str, Any]) -> dict[str, Any]:
-    text = state.get("standalone_query") or state["query"]
+    text = router_input(state["query"], state.get("standalone_query"))
     try:
         route = classify(text)
     except Exception as exc:  # noqa: BLE001 - provider down: degrade, the policy rules still apply
@@ -70,4 +80,5 @@ def policy_node(state: dict[str, Any]) -> dict[str, Any]:
     route = RouteResult.model_validate(state.get("route") or {})
     text = state.get("standalone_query") or state["query"]
     role = (state.get("user") or {}).get("role", "salesman")
-    return {"decision": decide(route, text, role).as_dict()}
+    has_history = any(m.get("role") == "assistant" for m in state.get("messages") or [])
+    return {"decision": decide(route, text, role, has_history=has_history).as_dict()}

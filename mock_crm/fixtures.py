@@ -29,6 +29,8 @@ USERS: list[dict[str, Any]] = [
     {"login": "test_suspendu", "full_name": "test_suspendu", "role": "salesman", "team": ACCESS_TEAM},
     {"login": "test_desaccredite", "full_name": "test_desaccredite", "role": "salesman", "team": ACCESS_TEAM},
     {"login": "agent.call", "full_name": "Agent Call", "role": "call", "team": None},
+    # Back-office staff: reads and answers hand-over tickets in the workbench (P7)
+    {"login": "bo.venom", "full_name": "Back-office Venom", "role": "backoffice", "team": None},
 ]
 
 

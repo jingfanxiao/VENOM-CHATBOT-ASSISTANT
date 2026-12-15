@@ -19,7 +19,14 @@ class ChatResult(BaseModel):
     route: str  # node that produced the answer
     sources: list[str] = []
     flags: list[str] = []
+    escalation: dict[str, Any] | None = None  # reason, status (offered / created...), ticket ref
     timings_ms: dict[str, int] = {}
+
+
+class EscalationReply(BaseModel):
+    conversation_id: str = Field(..., pattern=r"^[A-Za-z0-9_-]{8,64}$")
+    offer_id: str = Field(..., pattern=r"^[a-f0-9]{32}$")  # answers this offer, not a later one
+    confirm: bool
 
 
 class Message(BaseModel):

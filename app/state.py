@@ -43,13 +43,14 @@ class ChatState(TypedDict, total=False):
     route: dict[str, Any]
     decision: dict[str, Any]
     answer: str
-    answer_status: str  # answered | partial | unanswerable | fixed | blocked
+    answer_status: str  # answered | partial | unanswerable | fixed | blocked | escalation...
     evidence: list[dict[str, Any]]
     retrieved_docs: list[dict[str, Any]]
     output_flags: list[str]
     data_query: dict[str, Any]  # data skill: parameters extracted by the model
     crm_total: int | None  # data skill: total returned by the CRM (audit of the reply)
     access_status: str  # access skill: actif | suspendu | desaccredite | non_accredite
+    escalation: dict[str, Any]  # hand-over offer of this turn: reason, status, ticket ref (P7)
 
 
 PER_TURN_RESET: dict[str, Any] = {
@@ -66,6 +67,7 @@ PER_TURN_RESET: dict[str, Any] = {
     "data_query": {},
     "crm_total": None,
     "access_status": "",
+    "escalation": {},
 }
 
 

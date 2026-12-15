@@ -62,6 +62,14 @@ class Settings(BaseSettings):
         "postgresql+psycopg://venom:venom_pass@localhost:5432/venom_assistant"
     )
 
+    # Hand-over to the back-office (P7): notification e-mail and workbench link
+    smtp_host: str = "localhost"
+    smtp_port: int = 1025  # Mailpit in docker-compose (web UI on :8025)
+    mail_from: str = "assistant@venom.local"
+    bo_mailbox: str = "backoffice@venom.local"
+    public_base_url: str = "http://localhost:8000"
+    outbox_poll_seconds: float = 5.0
+
     # Business thresholds (access 15 / 60 days) live in config/policy.yaml only.
 
 

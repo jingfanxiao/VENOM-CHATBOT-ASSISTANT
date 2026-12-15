@@ -3,7 +3,9 @@
     uvicorn app.api.main:app --port 8000      (mock CRM on :8001)
 
 POST /chat                       one turn, streamed as Server-Sent Events
+POST /chat/escalation            the seller's answer to a hand-over offer (same stream)
 GET  /conversations/{id}         history of one of the caller's conversations
+GET  /bo, /bo/api/tickets[/ref]  back-office workbench (role "backoffice")
 GET  /health                     database and CRM reachability
 POST /dev/login                  dev only: CRM token for a test user (demo page)
 GET  /                           demo chat page
@@ -12,6 +14,7 @@ Streaming protocol (event: data):
   meta    {"conversation_id"}                      immediately
   status  {"step", "label"}                        when each graph node finishes
   answer  {"text"}                                 pieces of the final, checked answer
+  escalation {"offer_id", "reason", "text"}        the assistant offers a hand-over and waits
   done    ChatResult                               last event
   error   {"message"}                              instead of done, on failure
 
@@ -30,12 +33,20 @@ from typing import Annotated, Any
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
+from langgraph.types import Command
 from sqlalchemy import create_engine, text
 
 from app.api.auth import Seller, current_seller
-from app.api.schemas import ChatRequest, ChatResult, ConversationHistory, Message
+from app.api.schemas import (
+    ChatRequest,
+    ChatResult,
+    ConversationHistory,
+    EscalationReply,
+    Message,
+)
 from app.api.sse import chunks, sse
 from app.config import get_settings
+from app.escalation import store as ticket_store
 from app.graph import build_graph
 from app.policy import fixed_reply
 from app.state import ChatContext
@@ -53,18 +64,31 @@ STEP_LABELS = {
     "acces_skill": "Vérification de votre compte",
     "fixed_reply": "Préparation de la réponse",
     "escalate": "Préparation de la réponse",
+    "escalation_check": "Préparation de la réponse",
     "output_guard": "Contrôle de la réponse",
+    "escalation_offer": "Réponse prise en compte",
+    "create_ticket": "Transmission au back-office",
+    "escalation_declined": "Préparation de la réponse",
 }
 SKILL_NODES = ("docs_skill", "data_skill", "acces_skill", "fixed_reply", "escalate")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if not hasattr(app.state, "graph"):  # tests inject their own graph
+    worker = None
+    if not hasattr(app.state, "graph"):  # tests inject their own graph and run no worker
+        import asyncio
+
+        from app.escalation.notifier import EmailNotifier
+        from app.escalation.outbox import run_forever
         from app.memory import get_checkpointer
 
         app.state.graph = build_graph(get_checkpointer())
+        worker = asyncio.create_task(run_forever(ticket_store.get_ticket_store(), EmailNotifier(),
+                                                 get_settings().outbox_poll_seconds))
     yield
+    if worker:
+        worker.cancel()
 
 
 app = FastAPI(title="Venom AI Assistant", version="0.5", lifespan=lifespan)
@@ -101,7 +125,15 @@ def _sources(state: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(files))
 
 
-def run_turn(graph: Any, conversation_id: str, message: str, seller: Seller) -> Iterator[str]:
+def pending_offer(graph: Any, conversation_id: str) -> dict[str, Any] | None:
+    """The hand-over offer the conversation is paused on, if any."""
+    interrupts = graph.get_state(_config(conversation_id)).interrupts
+    return interrupts[0].value if interrupts else None
+
+
+def run_turn(graph: Any, conversation_id: str, message: str, seller: Seller,
+             resume: dict[str, Any] | None = None) -> Iterator[str]:
+    """One graph run, streamed. ``resume`` answers a pending offer instead of a new message."""
     t0 = time.perf_counter()
     timings: dict[str, int] = {}
 
@@ -110,19 +142,30 @@ def run_turn(graph: Any, conversation_id: str, message: str, seller: Seller) -> 
 
     yield sse("meta", {"conversation_id": conversation_id})
     route = ""
+    last_label = ""
+    context = ChatContext(crm_token=seller.token)
+    if resume is not None:
+        graph_input: Any = Command(resume=resume)
+    else:
+        graph_input = {"query": message, "user": {"login": seller.login, "role": seller.role}}
     try:
-        for update in graph.stream(
-            {"query": message, "user": {"login": seller.login, "role": seller.role}},
-            _config(conversation_id),
-            context=ChatContext(crm_token=seller.token),
-            stream_mode="updates",
-        ):
+        if resume is None and pending_offer(graph, conversation_id):
+            # A new message instead of an answer to the offer: drop the offer silently.
+            graph.invoke(Command(resume={"confirm": False, "silent": True}), _config(conversation_id),
+                         context=context)
+        for update in graph.stream(graph_input, _config(conversation_id), context=context, stream_mode="updates"):
             for node in update:
+                if node == "__interrupt__":
+                    continue
                 timings.setdefault("first_status", ms())
                 if node in SKILL_NODES:
                     route = node
-                yield sse("status", {"step": node, "label": STEP_LABELS.get(node, node)})
+                label = STEP_LABELS.get(node, node)
+                if label != last_label:  # two nodes with the same label show as one step
+                    yield sse("status", {"step": node, "label": label})
+                last_label = label
         state = graph.get_state(_config(conversation_id)).values
+        offer = pending_offer(graph, conversation_id)
     except Exception:  # never leak internals to the client (logged with the traceback)
         logger.exception("chat turn failed (conversation %s)", conversation_id)
         yield sse("error", {"message": fixed_reply("service_unavailable")})
@@ -132,6 +175,8 @@ def run_turn(graph: Any, conversation_id: str, message: str, seller: Seller) -> 
     timings["answer_ready"] = ms()
     for piece in chunks(answer):
         yield sse("answer", {"text": piece})
+    if offer:
+        yield sse("escalation", offer)
     timings["total"] = ms()
     result = ChatResult(
         conversation_id=conversation_id,
@@ -140,6 +185,8 @@ def run_turn(graph: Any, conversation_id: str, message: str, seller: Seller) -> 
         route=route or ("input_guard" if (state.get("guard") or {}).get("blocked") else ""),
         sources=_sources(state),
         flags=state.get("output_flags") or [],
+        escalation={k: v for k, v in (state.get("escalation") or {}).items()
+                    if k in ("reason", "status", "ref", "offer_id")} or None,
         timings_ms=timings,
     )
     logger.info("turn %s route=%s status=%s timings=%s", conversation_id, result.route, result.status, timings)
@@ -160,6 +207,54 @@ def chat_endpoint(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@app.post("/chat/escalation")
+def escalation_endpoint(
+    body: EscalationReply,
+    seller: Annotated[Seller, Depends(current_seller)],
+    graph: Annotated[Any, Depends(get_graph)],
+) -> StreamingResponse:
+    """The seller's yes or no to the offer the conversation is paused on."""
+    _owned_state(graph, body.conversation_id, seller)
+    offer = pending_offer(graph, body.conversation_id)
+    if not offer or offer.get("offer_id") != body.offer_id:
+        raise HTTPException(status_code=409, detail="no pending offer")  # answered already, or expired
+    return StreamingResponse(
+        run_turn(graph, body.conversation_id, "", seller, resume={"confirm": body.confirm}),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+def back_office(seller: Annotated[Seller, Depends(current_seller)]) -> Seller:
+    if seller.role != "backoffice":
+        raise HTTPException(status_code=403, detail="back-office only")
+    return seller
+
+
+@app.get("/bo/api/tickets")
+def list_tickets(_: Annotated[Seller, Depends(back_office)], status: str | None = None) -> list[dict[str, Any]]:
+    return ticket_store.get_ticket_store().list(status=status)
+
+
+@app.get("/bo/api/tickets/{ref}")
+def ticket_detail(
+    ref: str,
+    _: Annotated[Seller, Depends(back_office)],
+    graph: Annotated[Any, Depends(get_graph)],
+) -> dict[str, Any]:
+    ticket = ticket_store.get_ticket_store().get(ref)
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="ticket not found")
+    values = graph.get_state(_config(ticket["conversation_id"])).values or {}
+    ticket["conversation"] = values.get("messages", [])
+    return ticket
+
+
+@app.get("/bo", include_in_schema=False)
+def workbench_page() -> FileResponse:
+    return FileResponse(WEB_DIR / "bo.html")
 
 
 @app.get("/conversations/{conversation_id}")

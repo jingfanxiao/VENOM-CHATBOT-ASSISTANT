@@ -78,8 +78,8 @@ def ventes(
     vendeur: str | None = Query(None, description="full name or login, managers only"),
     statut: str | None = Query(None, pattern="^(validee|annulee|en_attente)$"),
 ) -> dict[str, Any]:
-    if caller.role == "call":
-        raise HTTPException(status_code=403, detail="role call has no access to sales")
+    if caller.role in ("call", "backoffice"):
+        raise HTTPException(status_code=403, detail=f"role {caller.role} has no access to sales")
     start, end = _parse_date(du, "du"), _parse_date(au, "au")
     if start > end:
         raise HTTPException(status_code=400, detail="du must be before au")

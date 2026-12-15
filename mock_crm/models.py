@@ -30,7 +30,7 @@ class User(Base):
     __tablename__ = "users"
     login: Mapped[str] = mapped_column(String(60), primary_key=True)
     full_name: Mapped[str] = mapped_column(String(120), unique=True)
-    role: Mapped[str] = mapped_column(String(20))  # salesman | manager | call
+    role: Mapped[str] = mapped_column(String(20))  # salesman | manager | call | backoffice
     team_id: Mapped[int | None] = mapped_column(ForeignKey(f"{SCHEMA}.teams.id"))
     email: Mapped[str] = mapped_column(String(160))  # delivery of back-office replies (P8)
     identifiant_okta: Mapped[str | None] = mapped_column(String(60))

@@ -18,6 +18,7 @@ role_permissions:
   salesman: {data: self, access: true, escalate: true}
   manager: {data: team, access: true, escalate: true}
   call: {data: none, access: false, escalate: true}
+  backoffice: {data: none, access: false, escalate: false}
 
 input:
   max_chars: 2000
@@ -33,8 +34,14 @@ acces_procedure_words: [mot de passe, mdp, deverrouill, verrouill, reinitialis, 
 
 escalation:
   confirm_before_ticket: true
+  # When the assistant offers to hand the question over (always asked, never automatic).
+  offer_on: [unanswerable, dissatisfied, wants_human, compliance, action]
   # Mentioned in the question → hand over to a human, never let the model answer.
-  compliance_keywords: [abus de faiblesse, reclamation, litige, avocat, plainte, desaccreditation contestee]
+  compliance_keywords: [avocat, plainte, desaccreditation contestee]
+  # Topics the knowledge base also covers as procedures ("qu'est-ce que l'abus de faiblesse ?",
+  # "comment un client fait une réclamation ?"): they hand over only when the router also
+  # reports a real case (compliance_risk), otherwise the question goes to the knowledge base.
+  compliance_topics: [abus de faiblesse, reclamation, litige]
 
 fixed_replies:
   out_of_scope: >-
@@ -62,6 +69,27 @@ fixed_replies:
   escalation_offer: >-
     Je ne peux pas répondre de façon fiable. Voulez-vous que je transmette votre
     question au back-office ?
+  escalation_offer_unanswerable: >-
+    Voulez-vous que je transmette votre question au back-office ?
+  escalation_offer_dissatisfied: >-
+    Désolé que ma réponse ne vous aide pas. Voulez-vous que je transmette votre
+    question au back-office ?
+  escalation_offer_wants_human: >-
+    Je peux transmettre votre demande au back-office. Voulez-vous que je le fasse ?
+  escalation_offer_compliance: >-
+    Cette situation doit être traitée par le back-office : je ne peux pas y répondre
+    moi-même. Voulez-vous que je lui transmette votre demande ?
+  escalation_offer_action: >-
+    Voulez-vous que je transmette votre demande au back-office ? Il pourra la
+    traiter dans le CRM.
+  escalation_created: >-
+    Votre demande a été transmise au back-office (ticket {ref}). Vous serez informé
+    de sa réponse.
+  escalation_declined: >-
+    D'accord, je ne transmets pas votre question. Je reste à votre disposition.
+  escalation_failed: >-
+    Je n'ai pas pu transmettre votre demande. Réessayez dans quelques minutes ou
+    adressez-vous à votre manager.
   service_unavailable: >-
     L'assistant est momentanément indisponible. Réessayez dans quelques minutes ou
     adressez-vous à votre manager.

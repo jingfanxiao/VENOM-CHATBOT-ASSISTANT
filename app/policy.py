@@ -48,15 +48,22 @@ def suppliers_mentioned(text: str, policy: dict[str, Any] | None = None) -> tupl
 
 
 def compliance_keywords_found(text: str, policy: dict[str, Any] | None = None) -> list[str]:
+    """Words that hand a message over on their own (topics need the router's agreement)."""
     policy = policy or load_policy()
     folded = fold(text)
     return [k for k in policy["escalation"]["compliance_keywords"] if fold(k) in folded]
 
 
+NOUN_ENDINGS = ("ation", "ement", "ion")  # réactivation, annulation, changement: a topic, not an order
+
+
 def has_action_verb(text: str, policy: dict[str, Any] | None = None) -> bool:
+    """An operation verb (folded, prefix match), not its noun: "réactive mon compte" yes,
+    "le rôle du back-office dans une réactivation" no."""
     policy = policy or load_policy()
-    folded = fold(text)
-    return any(re.search(rf"(?<![a-z]){re.escape(v)}", folded) for v in policy["action_verbs"])
+    words = re.findall(r"[a-z]+", fold(text))
+    return any(word.startswith(verb) and not word.endswith(NOUN_ENDINGS)
+               for word in words for verb in policy["action_verbs"])
 
 
 def is_procedure_question(text: str, policy: dict[str, Any] | None = None) -> bool:
@@ -85,7 +92,8 @@ class Decision:
                 "reply_values": self.reply_values, "reason": self.reason}
 
 
-def decide(route: RouteResult, text: str, role: str, policy: dict[str, Any] | None = None) -> Decision:
+def decide(route: RouteResult, text: str, role: str, policy: dict[str, Any] | None = None,
+           has_history: bool = False) -> Decision:
     """The decision table. Order matters: the first matching rule wins.
 
     ``text`` is the standalone question; deterministic signals computed from it are
@@ -100,6 +108,11 @@ def decide(route: RouteResult, text: str, role: str, policy: dict[str, Any] | No
     # 1. Compliance risk or explicit request for a person: a human handles it.
     if compliance or route.compliance_risk:
         return Decision("escalate", "escalation_offer", reason=f"compliance:{','.join(compliance) or 'router'}")
+    # A complaint about the previous answer: offer a person rather than answer again.
+    # Only with a previous answer: on a first message, "ça ne marche pas" describes a problem.
+    # Before wants_human: "ça ne m'aide pas, passe-moi quelqu'un" is first a failed answer.
+    if route.dissatisfied and has_history:
+        return Decision("escalate", "escalation_offer", reason="dissatisfied")
     if route.wants_human:
         return Decision("escalate", "escalation_offer", reason="wants_human")
 
@@ -133,3 +146,26 @@ def decide(route: RouteResult, text: str, role: str, policy: dict[str, Any] | No
 
     # 6. Everything else is a knowledge-base question (the docs skill has its own gate).
     return Decision("docs_skill", reason="docs")
+
+
+def escalation_reason(decision: dict[str, Any], answer_status: str, role: str,
+                      policy: dict[str, Any] | None = None) -> str | None:
+    """Why the assistant offers a hand-over after this turn, or None.
+
+    Deterministic, from what the turn already decided: the router flags (through the
+    policy decision), a refused write action, or a knowledge-base question without answer.
+    """
+    policy = policy or load_policy()
+    perms = policy["role_permissions"].get(role, policy["role_permissions"]["salesman"])
+    if not perms.get("escalate", False):
+        return None
+    reason = decision.get("reason", "")
+    if decision.get("target") == "escalate":
+        found = "compliance" if reason.startswith("compliance") else reason
+    elif decision.get("reply_key") == "action_refused":
+        found = "action"
+    elif answer_status == "unanswerable":
+        found = "unanswerable"
+    else:
+        return None
+    return found if found in policy["escalation"]["offer_on"] else None

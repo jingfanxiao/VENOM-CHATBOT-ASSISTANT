@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Venom · Tickets back-office</title>
+<style>
+  :root { --brand: #0b5cad; --brand-soft: #e8f1fb; --line: #dde3ea; --muted: #66707b; --panel: #fff;
+          --bg: #f5f7fa; --ok: #1d7a46; --warn: #a86200; --bad: #b42318; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: #1d2733; }
+  header { display: flex; align-items: center; gap: 16px; padding: 12px 24px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 17px; margin: 0; }
+  header .who { margin-left: auto; font-size: 13px; color: var(--muted); }
+  .tabs button { padding: 5px 12px; border: 1px solid var(--line); border-radius: 999px; background: #fff; cursor: pointer; }
+  .tabs button.on { border-color: var(--brand); color: var(--brand); background: var(--brand-soft); }
+  .app { display: grid; grid-template-columns: minmax(380px, 46%) 1fr; height: calc(100vh - 53px); }
+  #list { overflow-y: auto; border-right: 1px solid var(--line); background: var(--panel); }
+  .row { display: grid; grid-template-columns: 72px auto 1fr; gap: 4px 10px; padding: 10px 16px; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .row:hover { background: var(--bg); }
+  .row.on { background: var(--brand-soft); }
+  .row .q { grid-column: 1 / -1; color: #1d2733; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ref { font-weight: 600; }
+  .small { font-size: 12px; color: var(--muted); }
+  .reason { white-space: nowrap; font-size: 12px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--line); justify-self: start; }
+  .reason.compliance { color: var(--bad); border-color: var(--bad); }
+  .reason.dissatisfied, .reason.action { color: var(--warn); border-color: var(--warn); }
+  #detail { overflow-y: auto; padding: 24px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; }
+  .card h3 { margin: 0 0 6px; font-size: 13px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+  .msg { padding: 8px 10px; border-radius: 8px; margin: 6px 0; white-space: pre-wrap; }
+  .msg.user { background: var(--brand-soft); }
+  .msg.assistant { background: var(--bg); }
+  .msg b { display: block; font-size: 12px; color: var(--muted); }
+  textarea { width: 100%; height: 90px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+  .empty { color: var(--muted); padding: 24px; }
+  ul.plain { margin: 0; padding-left: 18px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Tickets back-office</h1>
+  <div class="tabs">
+    <button data-status="OPEN" class="on">À traiter</button>
+    <button data-status="">Tous</button>
+  </div>
+  <button id="refresh" class="tabs">↻</button>
+  <span class="who" id="who">Connexion…</span>
+</header>
+<div class="app">
+  <div id="list"></div>
+  <div id="detail"><div class="empty">Sélectionnez un ticket.</div></div>
+</div>
+<script>
+// Everything coming from tickets (seller messages, summaries) is rendered with textContent.
+const REASONS = {
+  unanswerable: "Réponse introuvable", dissatisfied: "Vendeur insatisfait", wants_human: "Demande le back-office",
+  compliance: "Situation sensible", action: "Demande d'opération",
+};
+let token = null, status = "OPEN", current = null;
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined && text !== null) e.textContent = text;
+  return e;
+}
+const when = (iso) => new Date(iso).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" });
+
+async function api(path) {
+  const r = await fetch(path, { headers: { Authorization: "Bearer " + token } });
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+
+async function login() {
+  // Dev only: stands in for the company's back-office login.
+  const r = await fetch("/dev/login?user=bo.venom", { method: "POST" });
+  if (!r.ok) { document.getElementById("who").textContent = "CRM simulé injoignable (port 8001)"; return; }
+  const info = await r.json();
+  token = info.token;
+  document.getElementById("who").textContent = `Connecté : ${info.login} (${info.role})`;
+  await loadList();
+  if (location.hash.length > 1) openTicket(decodeURIComponent(location.hash.slice(1)));
+}
+
+async function loadList() {
+  const list = document.getElementById("list");
+  const tickets = await api("/bo/api/tickets" + (status ? "?status=" + status : ""));
+  list.replaceChildren();
+  if (!tickets.length) { list.appendChild(el("div", "empty", "Aucun ticket.")); return; }
+  for (const t of tickets) {
+    const row = el("div", "row" + (t.ref === current ? " on" : ""));
+    row.append(el("span", "ref", t.ref), el("span", "reason " + t.reason, REASONS[t.reason] || t.reason),
+               el("span", "small", `${t.user_login} · ${when(t.created_at)} · ${t.status}`), el("div", "q", t.question));
+    row.addEventListener("click", () => { location.hash = t.ref; });
+    list.appendChild(row);
+  }
+}
+
+async function openTicket(ref) {
+  current = ref;
+  document.querySelectorAll(".row").forEach((r) => r.classList.toggle("on", r.querySelector(".ref").textContent === ref));
+  const detail = document.getElementById("detail");
+  let t;
+  try { t = await api("/bo/api/tickets/" + encodeURIComponent(ref)); }
+  catch { detail.replaceChildren(el("div", "empty", "Ticket introuvable.")); return; }
+
+  const head = el("div", "card");
+  head.append(el("div", "ref", `${t.ref} · ${t.status}`),
+              el("div", "small", `${t.user_login} (${t.role}) · ${when(t.created_at)} · ${REASONS[t.reason] || t.reason}`));
+  const question = el("div", "card"); question.append(el("h3", null, "Question"), el("div", null, t.question));
+  const summary = el("div", "card"); summary.append(el("h3", null, "Résumé (IA)"), el("div", null, t.ai_summary));
+  const cards = [head, question, summary];
+  if (t.ai_attempt) {
+    const attempt = el("div", "card"); attempt.append(el("h3", null, "Réponse déjà donnée par l'assistant"), el("div", null, t.ai_attempt));
+    cards.push(attempt);
+  }
+  if (t.sources.length) {
+    const sources = el("div", "card"); sources.append(el("h3", null, "Documents consultés"), el("div", "small", t.sources.join(" · ")));
+    cards.push(sources);
+  }
+  const conv = el("details", "card");
+  conv.append(el("summary", null, `Conversation complète (${t.conversation.length} messages)`));
+  for (const m of t.conversation) {
+    const msg = el("div", "msg " + m.role); msg.append(el("b", null, m.role === "user" ? "Vendeur" : "Assistant"), el("span", null, m.content));
+    conv.appendChild(msg);
+  }
+  cards.push(conv);
+  const notif = el("div", "card"); notif.appendChild(el("h3", null, "Notifications"));
+  const ul = el("ul", "plain");
+  for (const n of t.notifications) {
+    ul.appendChild(el("li", "small", `${n.kind} · ${n.status}` + (n.sent_at ? ` · envoyée ${when(n.sent_at)}` : "")
+                                    + (n.last_error ? ` · erreur : ${n.last_error}` : "") + ` · ${n.attempts} essai(s)`));
+  }
+  notif.appendChild(ul); cards.push(notif);
+  const reply = el("div", "card");
+  const area = el("textarea"); area.placeholder = "La réponse au vendeur sera disponible à l'étape suivante (P8)."; area.disabled = true;
+  reply.append(el("h3", null, "Réponse au vendeur"), area);
+  cards.push(reply);
+  detail.replaceChildren(...cards);
+}
+
+document.querySelectorAll(".tabs button[data-status]").forEach((b) => b.addEventListener("click", () => {
+  status = b.dataset.status;
+  document.querySelectorAll(".tabs button[data-status]").forEach((x) => x.classList.toggle("on", x === b));
+  loadList();
+}));
+document.getElementById("refresh").addEventListener("click", () => { loadList(); if (current) openTicket(current); });
+window.addEventListener("hashchange", () => { if (location.hash.length > 1) openTicket(decodeURIComponent(location.hash.slice(1))); });
+login();
+</script>
+</body>
+</html>

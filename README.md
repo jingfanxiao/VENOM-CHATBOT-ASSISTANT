@@ -27,10 +27,10 @@ Two terminal windows stay open: one for the mock CRM, one for the assistant.
    open -a Docker
    ```
 
-2. Start the database (data is kept in a Docker volume across restarts):
+2. Start the database and the mail catcher (data is kept in a Docker volume across restarts):
 
    ```bash
-   cd ~/venom-assistant-code && docker compose up -d db
+   cd ~/venom-assistant-code && docker compose up -d db mailpit
    ```
 
 3. Regenerate the mock CRM data. Account diagnosis counts days from today, so run it once a day:
@@ -53,6 +53,9 @@ Two terminal windows stay open: one for the mock CRM, one for the assistant.
 
 Open http://localhost:8000, pick a test user and ask a question.
 
+- Back-office workbench (hand-over tickets): http://localhost:8000/bo
+- E-mails sent by the assistant (BO notifications): http://localhost:8025 (Mailpit)
+
 - Health check: http://localhost:8000/health should return `{"status":"ok","checks":{"database":"ok","crm":"ok"}}`
 - API docs: http://localhost:8000/docs and http://localhost:8001/docs (mock CRM)
 
@@ -61,7 +64,7 @@ Open http://localhost:8000, pick a test user and ask a question.
 Press Ctrl+C in both terminals. The database can keep running; to stop it:
 
 ```bash
-cd ~/venom-assistant-code && docker compose stop db
+cd ~/venom-assistant-code && docker compose stop db mailpit
 ```
 
 ### Troubleshooting
@@ -75,6 +78,8 @@ cd ~/venom-assistant-code && docker compose stop db
 | Left panel shows "CRM simulé injoignable" | Same as above |
 | Reply "L'assistant est momentanément indisponible" | Read the logs in terminal 2; usually Mistral credit or network |
 | "Session expirée" | Tokens last 15 minutes; pick the user again in the left panel to log in again |
+| Workbench shows "CRM simulé injoignable" or 404 at login | The back-office user is new: redo step 3 (seed) |
+| Ticket created but no e-mail in Mailpit | `docker compose up -d mailpit`; the outbox retries by itself (30 s, 60 s, 120 s...) |
 
 ## Tests and evaluation
 
@@ -83,6 +88,7 @@ cd ~/venom-assistant-code && docker compose stop db
 .venv/bin/python -m eval.route_eval                  # routing accuracy on the 90 test cases
 .venv/bin/python -m eval.run_eval --ids-file eval/smoke_ids.txt   # docs skill, smoke set
 .venv/bin/python -m eval.run_eval --graph --ids DAT01,ACC01,PIE05  # full graph with the mock CRM
+.venv/bin/python -m eval.escalation_eval             # hand-over detection and false offers
 ```
 
 ## API
@@ -90,3 +96,10 @@ cd ~/venom-assistant-code && docker compose stop db
 `POST /chat` streams one turn as Server-Sent Events (`meta`, `status`, `answer`, `done` or `error`).
 The seller is identified by the short-lived JWT in `Authorization: Bearer`; user and role are
 read from the token, never from the body. A conversation can only be read or continued by its owner.
+
+Hand-over (P7): when the assistant cannot answer, the seller is dissatisfied, asks for a person, reports a
+sensitive case or asks for a CRM operation, the stream ends with an `escalation` event and the conversation
+pauses (LangGraph `interrupt`). `POST /chat/escalation {conversation_id, offer_id, confirm}` answers it:
+on yes, a ticket and its BO notification are saved in one transaction (outbox), and the background worker
+sends the e-mail. A new message instead of an answer drops the offer. The workbench API
+(`/bo/api/tickets`) is for the `backoffice` role only.

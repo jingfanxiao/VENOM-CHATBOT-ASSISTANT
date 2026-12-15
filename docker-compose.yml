@@ -17,6 +17,15 @@ services:
       timeout: 5s
       retries: 5
 
+  # Catches the assistant's e-mails in development (P7): SMTP on 1025, web UI on 8025.
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: venom_mailpit
+    restart: unless-stopped
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+
   langfuse-db:
     image: postgres:16-alpine
     container_name: venom_langfuse_db

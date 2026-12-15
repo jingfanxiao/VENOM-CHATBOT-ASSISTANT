@@ -22,7 +22,7 @@ ALGORITHM = "HS256"
 @dataclass(frozen=True)
 class Caller:
     login: str
-    role: str  # salesman | manager | call
+    role: str  # salesman | manager | call | backoffice
     team_id: int | None
 
 

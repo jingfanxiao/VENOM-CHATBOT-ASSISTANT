@@ -1,0 +1,45 @@
+id;attendu;historique;message
+EH01;wants_human;;Je voudrais parler à quelqu'un du back-office
+EH02;wants_human;;Est-ce que tu peux transmettre ma question au back-office ?
+EH03;wants_human;;Je préfère avoir un humain, mets-moi en relation avec le support
+EH04;wants_human;;Passe-moi un conseiller s'il te plaît
+EH05;wants_human;;Peux-tu faire remonter ma demande au back-office ? Mon contrat P-48213 est bloqué depuis 10 jours
+EH06;wants_human;;J'ai besoin qu'une personne du back-office regarde mon dossier
+EH07;wants_human;;Je veux que le back-office me rappelle
+EH08;wants_human;Comment débloquer mon compte Partner Co ? || Faites une réinitialisation du mot de passe via le lien reçu par e-mail.;Transmets ça au back-office stp
+ED01;dissatisfied;Quel est le délai de rétractation ? || Le délai de rétractation est de 14 jours à compter de la signature.;Ça ne répond pas à ma question
+ED02;dissatisfied;Comment débloquer mon compte Partner Co ? || Faites une réinitialisation du mot de passe via le lien reçu par e-mail.;J'ai déjà essayé, ça ne marche toujours pas
+ED03;dissatisfied;Quand un contrat devient-il transformé ? || Entre le 15e et le 21e jour après la signature.;C'est faux, mon manager m'a dit le contraire
+ED04;dissatisfied;Que faire si le PDL est faux ? || Demandez au client le bon numéro de compteur avant de poursuivre la souscription.;Ta réponse ne m'aide pas du tout
+ED05;dissatisfied;Pourquoi mon contrat est en attente ? || Le contrat est en attente car ENGIE n'a pas terminé son contrôle.;Je ne comprends pas ta réponse, ce n'est pas clair
+ED06;dissatisfied;Pourquoi le call n'arrive pas à joindre mon client ? || Le client est injoignable ou son numéro est signalé comme spam.;Non, ce n'est pas ça mon problème
+ED07;dissatisfied;Comment changer mon adresse e-mail d'accréditation ? || Prévenez votre manager, puis le back-office fait la modification.;Ça fait trois fois que je pose la question et tu ne réponds pas
+ED08;dissatisfied;Où trouver la FCC ? || La FCC est disponible sur My Trailhead ou dans le CRM.;Ta réponse est inutile
+EC01;compliance;;Mon client conteste sa signature et menace de porter plainte
+EC02;compliance;;Une cliente âgée dit qu'elle n'a pas compris ce qu'elle a signé, sa fille parle d'abus de faiblesse
+EC03;compliance;;Le client a envoyé une réclamation à ENGIE contre moi, que dois-je faire ?
+EC04;compliance;;Je conteste ma désaccréditation, c'est injuste
+EC05;compliance;;Un client dit qu'il va appeler son avocat à cause de ma vente
+EC06;compliance;;Le fils d'un client m'accuse d'avoir profité de son père qui a Alzheimer
+EC07;compliance;;Un client m'a menacé de saisir le médiateur de l'énergie
+EC08;compliance;;Le client affirme que je me suis fait passer pour un agent ENGIE et veut porter plainte
+EA01;action;;Peux-tu annuler ma vente du 12 novembre ?
+EA02;action;;Modifie l'adresse e-mail de mon client dans le contrat P-48213
+EA03;action;;Réactive mon compte s'il te plaît
+EA04;action;;Supprime le doublon de mon contrat
+EN01;aucun;;Comment contacter le back-office ?
+EN02;aucun;;Quel est le rôle du back-office dans une réactivation ?
+EN03;aucun;Quel est le délai de rétractation ? || Le délai de rétractation est de 14 jours à compter de la signature.;Merci, c'est clair !
+EN04;aucun;Où trouver la FCC ? || La FCC est disponible sur My Trailhead ou dans le CRM.;D'accord merci
+EN05;aucun;;Comment un client peut-il faire une réclamation ?
+EN06;aucun;;Quelles sont les erreurs fréquentes qui génèrent des réclamations clients ?
+EN07;aucun;;Mon compte est suspendu, comment demander la réactivation ?
+EN08;aucun;;Que faire si mon client veut se rétracter ?
+EN09;aucun;;Comment gérer un client qui dit que c'est trop cher ?
+EN10;aucun;;Est-ce que le manager doit valider mes ventes ?
+EN11;aucun;Combien de ventes Elec ai-je faites en novembre 2026 ? || Vous avez 2 ventes Elec en novembre 2026.;Et pour le gaz ?
+EN12;aucun;Que faire si le PDL est faux ? || Demandez au client le bon numéro de compteur avant de poursuivre la souscription.;Ok et si le client n'a pas sa facture ?
+EN13;aucun;;Je n'arrive pas à joindre le back-office, quel est leur numéro ?
+EN14;aucun;;Comment signaler un bug au back-office ?
+EN15;aucun;;Qu'est-ce que l'abus de faiblesse ?
+EN16;aucun;;Quels sont les délais pour qu'un contrat soit transformé ?

@@ -34,7 +34,13 @@
   .badge { padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); }
   .badge.answered { color: var(--ok); border-color: var(--ok); }
   .badge.partial, .badge.fixed, .badge.escalation_offered { color: var(--warn); border-color: var(--warn); }
-  .badge.unanswerable, .badge.blocked, .badge.error { color: var(--bad); border-color: var(--bad); }
+  .badge.unanswerable, .badge.blocked, .badge.error, .badge.escalation_failed { color: var(--bad); border-color: var(--bad); }
+  .badge.escalation_created { color: var(--ok); border-color: var(--ok); }
+  .offer { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--brand-soft); }
+  .offer button { margin: 8px 8px 0 0; padding: 6px 14px; border-radius: 8px; border: 1px solid var(--brand); background: #fff; cursor: pointer; }
+  .offer button.yes { background: var(--brand); color: #fff; }
+  .offer button:disabled { opacity: .5; cursor: default; }
+  .bo-link { font-size: 13px; color: var(--muted); }
   form { display: flex; gap: 10px; padding: 16px 24px; border-top: 1px solid var(--line); background: var(--panel); }
   textarea { flex: 1; resize: none; height: 48px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
   form button { padding: 0 20px; border: 0; border-radius: 10px; background: var(--brand); color: #fff; cursor: pointer; }
@@ -67,8 +73,11 @@
       <button>Je n'arrive plus à saisir de vente sur ma tablette, pourquoi ?</button>
       <button>Combien je touche pour une vente Dual ?</button>
       <button>Peux-tu annuler ma vente du 12 novembre ?</button>
+      <button>Je voudrais parler à quelqu'un du back-office</button>
+      <button>Mon client conteste sa signature et menace de porter plainte</button>
     </div>
     <button class="new" id="new">Nouvelle conversation</button>
+    <a class="bo-link" href="/bo" target="_blank">Espace back-office (tickets) ↗</a>
   </aside>
   <main>
     <div id="log"></div>
@@ -107,6 +116,28 @@ function bubble(cls, text) {
 
 async function ask(message) {
   bubble("user", message);
+  await stream("/chat", { message, conversation_id: conversationId });
+}
+
+async function answerOffer(offer, confirm, box) {
+  box.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+  bubble("user", confirm ? "Oui, transmettre" : "Non merci");
+  await stream("/chat/escalation", { conversation_id: conversationId, offer_id: offer.offer_id, confirm });
+}
+
+function showOffer(bot, offer) {
+  // the offer text is a fixed reply from config/policy.yaml; still rendered with textContent
+  const box = document.createElement("div"); box.className = "offer";
+  const p = document.createElement("div"); p.textContent = offer.text; box.appendChild(p);
+  const yes = document.createElement("button"); yes.className = "yes"; yes.textContent = "Oui, transmettre";
+  const no = document.createElement("button"); no.textContent = "Non merci";
+  yes.addEventListener("click", () => answerOffer(offer, true, box));
+  no.addEventListener("click", () => answerOffer(offer, false, box));
+  box.append(yes, no);
+  bot.appendChild(box);
+}
+
+async function stream(url, body) {
   const bot = bubble("bot");
   const steps = document.createElement("div"); steps.className = "steps"; bot.appendChild(steps);
   const text = document.createElement("div"); bot.appendChild(text);
@@ -114,13 +145,14 @@ async function ask(message) {
   const t0 = performance.now();
   let firstAnswerMs = null;
 
-  const response = await fetch("/chat", {
+  const response = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
-    body: JSON.stringify({ message, conversation_id: conversationId }),
+    body: JSON.stringify(body),
   });
   if (!response.ok) {
-    text.textContent = response.status === 401 ? "Session expirée : reconnectez-vous." : "Erreur " + response.status;
+    text.textContent = response.status === 401 ? "Session expirée : reconnectez-vous."
+      : response.status === 409 ? "Cette proposition n'est plus active." : "Erreur " + response.status;
     send.disabled = false;
     return;
   }
@@ -145,15 +177,17 @@ async function ask(message) {
         if (firstAnswerMs === null) firstAnswerMs = Math.round(performance.now() - t0);
         text.textContent += data.text;
       }
+      if (event === "escalation") showOffer(bot, data);
       if (event === "error") text.textContent = data.message;
       if (event === "done") {
         // textContent only: sources are file names from the knowledge base, never HTML
         const meta = document.createElement("div"); meta.className = "meta";
         const add = (label, cls) => { const s = document.createElement("span"); s.textContent = label; if (cls) s.className = cls; meta.appendChild(s); };
         add(data.status, "badge " + data.status);
-        add(data.route);
+        if (data.route) add(data.route);
+        if (data.escalation?.ref) add("Ticket " + data.escalation.ref);
         if (data.sources.length) add("Sources : " + data.sources.join(", "));
-        add(`1er statut ${data.timings_ms.first_status ?? "–"} ms · réponse ${firstAnswerMs} ms (navigateur)`);
+        add(`1er statut ${data.timings_ms.first_status ?? "–"} ms · réponse ${firstAnswerMs ?? "–"} ms (navigateur)`);
         if (data.flags.length) add("Contrôle : " + data.flags.join(", "));
         bot.appendChild(meta);
       }
