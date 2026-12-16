@@ -5,3 +5,4 @@ mistral-small-latest:   {input: 0.15, output: 0.60, served: "Mistral Small 4 (al
 mistral-large-latest:   {input: 0.70, output: 2.10, served: "Mistral Large 4"}
 mistral-embed:          {input: 0.10, output: 0.0,  served: "Mistral Embed 23-12"}
 # mistral-medium-latest: no price published; the docs mark Medium 3.5 deprecated since 2026-10-31
+claude-haiku-5-5:       {input: 0.10, output: 0.50, served: "Claude Haiku 5.5 (prompts up to 100K tokens; cache writes billed higher, reads lower: input counted at full price here)"}

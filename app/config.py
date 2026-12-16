@@ -19,6 +19,15 @@ class Settings(BaseSettings):
     mistral_model_fast: str = "mistral-small-latest"
     mistral_model_main: str = "mistral-medium-latest"
     mistral_embed_model: str = "mistral-embed"
+    # Knowledge-base embeddings: "local" (BAAI/bge-m3 on this machine, free) or "mistral" (API).
+    # Changing it needs a re-ingestion (python -m app.rag.ingest): retrieval checks kb_meta.
+    embedding_provider: str = "local"
+    local_embed_model: str = "BAAI/bge-m3"
+    # Agent model provider: "mistral" (mistral_model_main, mistral_model_fast on overload) or
+    # "anthropic" (anthropic_agent_model; credentials: ANTHROPIC_API_KEY or `ant auth login`)
+    agent_provider: str = "mistral"
+    anthropic_agent_model: str = "claude-haiku-5-5"
+    anthropic_api_key: str = ""  # read from .env; empty = the SDK's own resolution
     answer_temperature: float = 0.0  # docs skill generation; 0 = same answer for the same excerpts
     # Answerability gate: below this calibrated rerank score the docs skill refuses without
     # calling the LLM (unanswerable and answerable cases overlap above it, see docs/03-eval-log.md)

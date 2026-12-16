@@ -1,12 +1,12 @@
-"""Data skill: a filter in the question is applied in code, or the reply says it was not."""
+"""Sales tool: a filter is applied in code, or the reply says it was not."""
 
+import json
 from unittest.mock import MagicMock
 
 import pytest
 
-import app.nodes.answer_data as answer_data_module
-from app.nodes.extract import DataQuery
-from app.policy import fixed_reply
+import app.agent.tools as tools_module
+from app.agent.tools import ToolContext, run_tool
 from app.tools.dates import resolve_period
 from app.tools.format import filter_energie, format_sales
 from tests.test_p4_crm import DAT01_RESULT, TODAY
@@ -34,17 +34,10 @@ def test_unsupported_filter_is_said_not_dropped() -> None:
     assert "Vous avez 2 ventes en novembre 2026" in text
 
 
-@pytest.fixture
-def crm(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    client = MagicMock()
-    monkeypatch.setattr(answer_data_module, "get_crm", lambda: client)
-    monkeypatch.setattr(answer_data_module, "today", lambda: TODAY)
-    return client
-
-
-def test_energy_filter_on_a_truncated_list_is_refused(crm: MagicMock, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_energy_filter_on_a_truncated_list_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    crm = MagicMock()
     crm.get_sales.return_value = {**DAT01_RESULT, "tronque": True}
-    monkeypatch.setattr(answer_data_module, "extract_data_query",
-                        lambda text: DataQuery(month=11, year=2026, energie="elec"))
-    out = answer_data_module.answer_data("x", {"role": "salesman"}, "token")
-    assert out["answer"] == fixed_reply("data_filter_truncated")
+    monkeypatch.setattr(tools_module, "get_crm", lambda: crm)
+    ctx = ToolContext(token="tok", role="salesman", today=TODAY)
+    out = json.loads(run_tool("get_my_sales", {"month": 11, "year": 2026, "energie": "elec"}, ctx))
+    assert out["error"].startswith("too many sales")

@@ -58,3 +58,18 @@ def test_standard_mode_splitting() -> None:
 def test_empty_document_returns_empty_list() -> None:
     """Verify empty or whitespace-only text yields no chunks."""
     assert chunk_markdown("   \n***\n  ", source_name="empty.md") == []
+
+
+def test_oversized_block_is_cut_between_lines_and_keeps_its_context() -> None:
+    """The fixed window cut "le pr|oblème": quotes failed across the cut, and a status
+    item lost the column it belongs to."""
+    items_a = "\n".join(f"- **Statut A{i}** : explication numéro {i} du statut, assez longue pour remplir." for i in range(12))
+    items_b = "\n".join(f"- **Statut B{i}** : autre explication numéro {i}, assez longue elle aussi." for i in range(12))
+    block = f"## Statuts d'une vente\n\nColonne « Statut » :\n{items_a}\n\nColonne « Statut SBB » :\n{items_b}"
+    chunks = chunk_markdown(block, "lexique.md", mode="standard", standard_max_chars=500)
+    assert len(chunks) > 2 and all(len(c.content) <= 500 for c in chunks)
+    lines = {line for c in chunks for line in c.content.split("\n")}
+    assert all(line in lines for line in (items_a + "\n" + items_b).split("\n"))  # no item cut
+    for c in chunks[1:]:
+        assert c.content.startswith("## Statuts d'une vente\nColonne")
+    assert any("Statut SBB" in c.content.split("\n")[1] and "B5" in c.content for c in chunks)

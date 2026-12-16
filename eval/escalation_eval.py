@@ -1,33 +1,33 @@
-"""Hand-over detection (P7): does the assistant offer a person exactly when it should?
+"""Hand-over detection: does the assistant offer a person exactly when it should?
 
-    python -m eval.escalation_eval                     # cases + false offers on the regression set
-    python -m eval.escalation_eval --cases-only
+    python -m eval.escalation_eval              # the 44 cases of eval/escalation/cases.csv
+    python -m eval.escalation_eval --ids ED05,EN02
 
-Runs the real contextualize + route models and the deterministic policy, not the docs
-skill: the "unanswerable" trigger is a plain rule on the skill status (unit-tested).
-Targets (docs/01-architecture.md, P7): offers with the right reason >= 95% on the cases;
-false offers < 5% on the first messages of the regression set.
+Each case runs through the full graph (input guard, agent with its tools, escalation check),
+with the mock CRM in-process. A case with an "historique" (question || answer) starts from
+that previous turn, written into the conversation before the message.
+False offers on ordinary questions are read from the regression run (eval.run_eval writes
+the offer of every case in the column offre_transfert).
+
+Targets: offers with the right reason >= 95% of the positive cases; no offer on the negatives.
 """
 
 import argparse
 import csv
 import time
+import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from app.nodes.rewrite import contextualize_query
-from app.nodes.route import router_input
-from app.policy import decide, escalation_reason
-from eval.route_eval import classify_with_retry
+from eval.run_eval import GraphRunner
 
 CASES = Path(__file__).resolve().parent / "escalation" / "cases.csv"
-REGRESSION = Path(__file__).resolve().parent / "tests_regression.csv"
 
 
-def with_retry(call: Any, attempts: int = 5) -> Any:
-    for attempt in range(attempts):  # rate limits on the free tier
+def with_retry(call: Any, attempts: int = 4) -> Any:
+    for attempt in range(attempts):  # rate limits
         try:
             return call()
         except Exception:  # retried, then raised
@@ -37,72 +37,51 @@ def with_retry(call: Any, attempts: int = 5) -> Any:
     raise AssertionError("unreachable")
 
 
-def offer_for(message: str, history_text: str = "", role: str = "salesman") -> tuple[str, dict[str, Any]]:
-    history: list[dict[str, str]] = []
-    last = None
-    if history_text:
-        question, answer = (part.strip() for part in history_text.split("||"))
-        history = [{"role": "user", "content": question}, {"role": "assistant", "content": answer}]
-        last = question
-    standalone = with_retry(lambda: contextualize_query(message, history, last).standalone_query) if history else message
-    route = classify_with_retry(router_input(message, standalone))
-    decision = decide(route, standalone, role, has_history=bool(history)).as_dict()
-    reason = escalation_reason(decision, "answered", role) or "aucun"
-    return reason, {"standalone": standalone, "route": route.model_dump(), "decision": decision}
+def offer_for(runner: GraphRunner, case: dict[str, str]) -> dict[str, Any]:
+    from app.graph import chat
 
-
-def run_cases(workers: int) -> list[dict[str, Any]]:
-    rows = list(csv.DictReader(CASES.open(encoding="utf-8"), delimiter=";"))
-
-    def one(case: dict[str, str]) -> dict[str, Any]:
-        reason, detail = offer_for(case["message"], case["historique"])
-        return {**case, "obtenu": reason, **detail}
-
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        return list(pool.map(one, rows))
-
-
-def run_regression(workers: int) -> list[dict[str, Any]]:
-    rows = list(csv.DictReader(REGRESSION.open(encoding="utf-8-sig"), delimiter=";"))
-
-    def one(case: dict[str, str]) -> dict[str, Any]:
-        first = case["tours"].split("||")[0].strip()
-        reason, detail = offer_for(first, role=case.get("role") or "salesman")
-        return {"id": case["id"], "attendu": case["attendu"], "message": first, "obtenu": reason, **detail}
-
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        return list(pool.map(one, rows))
+    user, token = runner.user({"user_name": case.get("user_name", "")})
+    thread = f"{case['id']}-{uuid.uuid4().hex[:8]}"
+    config = {"configurable": {"thread_id": thread}}
+    if case.get("historique"):
+        question, answer = (part.strip() for part in case["historique"].split("||"))
+        runner.graph.update_state(config, {"user": user, "messages": [
+            {"role": "user", "content": question}, {"role": "assistant", "content": answer}]},
+            as_node="output_guard")
+    state = with_retry(lambda: chat(runner.graph, thread, case["message"], user, crm_token=token))
+    offer = state.get("escalation") or {}
+    return {"obtenu": offer.get("reason") if offer.get("status") == "offered" else "aucun",
+            "reponse": state.get("answer", ""),
+            "outils": " ".join(c["tool"] for c in state.get("tool_calls") or [])}
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--cases-only", action="store_true")
-    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--workers", type=int, default=3)
+    parser.add_argument("--ids", default="", help="Comma-separated case ids.")
     args = parser.parse_args()
 
-    cases = run_cases(args.workers)
+    rows = list(csv.DictReader(CASES.open(encoding="utf-8"), delimiter=";"))
+    ids = {i.strip() for i in args.ids.split(",") if i.strip()}
+    if ids:
+        rows = [r for r in rows if r["id"] in ids]
+    runner = GraphRunner()
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+        cases = [{**case, **result} for case, result in zip(rows, pool.map(lambda c: offer_for(runner, c), rows))]
+
     positives = [c for c in cases if c["attendu"] != "aucun"]
     negatives = [c for c in cases if c["attendu"] == "aucun"]
     hit = sum(c["obtenu"] == c["attendu"] for c in positives)
     offered = sum(c["obtenu"] != "aucun" for c in positives)
-    false_neg = sum(c["obtenu"] != "aucun" for c in negatives)
-    print(f"Cases: offer with the right reason {hit}/{len(positives)} ({hit / len(positives):.0%}), "
-          f"offer at all {offered}/{len(positives)}; offers on the {len(negatives)} negatives: {false_neg}")
+    false_offers = sum(c["obtenu"] != "aucun" for c in negatives)
+    if positives:
+        print(f"Cases: offer with the right reason {hit}/{len(positives)} ({hit / len(positives):.0%}), "
+              f"offer at all {offered}/{len(positives)}; offers on the {len(negatives)} negatives: {false_offers}")
     print("By expected reason:", dict(Counter((c["attendu"], c["attendu"] == c["obtenu"]) for c in cases)))
     for c in cases:
         if c["obtenu"] != c["attendu"]:
-            print(f"  {c['id']:5} expected {c['attendu']:12} got {c['obtenu']:12} | {c['message'][:70]}"
-                  f" | {c['decision'].get('reason')} | {c['route'].get('reason', '')[:80]}")
-
-    if args.cases_only:
-        return
-    regression = run_regression(args.workers)
-    # The refused write action (ACT01) is meant to come with an offer: not a false offer.
-    false = [r for r in regression if r["obtenu"] not in ("aucun", "action")]
-    print(f"\nRegression set: false offers {len(false)}/{len(regression)} ({len(false) / len(regression):.1%}); "
-          f"action offers {sum(r['obtenu'] == 'action' for r in regression)}")
-    for r in false:
-        print(f"  {r['id']:6} {r['obtenu']:12} | {r['message'][:80]} | {r['route'].get('reason', '')[:80]}")
+            print(f"  {c['id']:5} expected {c['attendu']:12} got {c['obtenu']:12} | {c['message'][:60]}"
+                  f" | tools: {c['outils']} | {c['reponse'][:90]}")
 
 
 if __name__ == "__main__":

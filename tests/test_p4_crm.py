@@ -1,23 +1,16 @@
-"""P4: mock CRM contract, read-only client, dates, access rules, templates, graph skills."""
+"""P4: mock CRM contract, read-only client, dates, access rules, sales wording, CRM tools."""
 
 import datetime as dt
 import json
 import uuid
-from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import httpx
 import pytest
-from langgraph.checkpoint.memory import InMemorySaver
 
-import app.nodes.answer_acces as acces_module
-import app.nodes.answer_data as data_module
-import app.nodes.extract as extract_module
-import app.nodes.route as route_module
 import app.tools.crm as crm_module
+from app.agent.tools import ToolContext, run_tool
 from app.graph import build_graph, chat
 from app.policy import fixed_reply
-from app.state import RouteResult
 from app.tools.access import diagnose
 from app.tools.crm import CRMClient, CRMForbidden, CRMUnavailable
 from app.tools.dates import resolve_period
@@ -180,94 +173,81 @@ def test_mock_crm_rejects_missing_credentials_and_writes(crm_app) -> None:
         assert getattr(crm_app, method)("/api/chatbot/ventes").status_code == 405
 
 
-def _llm(payload: dict) -> MagicMock:
-    client = MagicMock()
-    client.chat.complete.return_value = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))])
-    return client
+def tools_ctx(crm_app, user: str, role: str = "salesman", today: dt.date = TODAY) -> ToolContext:
+    return ToolContext(token=_token(crm_app, user), role=role, today=today)
 
 
 @pytest.fixture
-def graph_with_crm(crm_app, monkeypatch: pytest.MonkeyPatch):
+def crm(crm_app, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(crm_module, "_client", CRMClient(http=crm_app))
-    monkeypatch.setattr(data_module, "today", lambda: TODAY)
-    monkeypatch.setattr(acces_module, "today", lambda: dt.date.today())
-    return monkeypatch
-
-
-def _route(monkeypatch, **route) -> None:
-    monkeypatch.setattr(route_module, "classify", lambda text, client=None: RouteResult(**route))
+    return crm_app
 
 
 @pytest.mark.integration
-def test_graph_data_dat01_and_dat02(graph_with_crm, crm_app) -> None:
-    _route(graph_with_crm, intent="data", confidence=0.9)
-    graph_with_crm.setattr(extract_module, "_get_client", lambda: _llm(
-        {"reason": "", "month": 11, "year": 2026, "du": None, "au": None, "relative": None,
-         "perimetre": "moi", "vendeur": None, "statut": None}))
-    graph = build_graph(InMemorySaver())
-    state = chat(graph, "d1", "Combien de ventes ai-je faites en novembre 2026 ?",
-                 {"login": "test_actif", "role": "salesman"}, crm_token=_token(crm_app, "test_actif"))
-    assert state["answer"].startswith("Vous avez 2 ventes en novembre 2026")
-    assert state["crm_total"] == 2
-
-    graph_with_crm.setattr(extract_module, "_get_client", lambda: _llm(
-        {"reason": "", "month": 11, "year": 2026, "du": None, "au": None, "relative": None,
-         "perimetre": "equipe", "vendeur": None, "statut": "validee"}))
-    state = chat(graph, "d2", "Combien de ventes validées pour mon équipe en novembre 2026 ?",
-                 {"login": "sophie.bernard", "role": "manager"}, crm_token=_token(crm_app, "Sophie Bernard"))
-    assert state["answer"].startswith("Votre équipe a 3 ventes validées en novembre 2026")
-    assert "Lucas Martin" in state["answer"] and "Emma Petit" in state["answer"]
+def test_sales_tool_dat01_and_dat02(crm) -> None:
+    out = json.loads(run_tool("get_my_sales", {"month": 11, "year": 2026}, tools_ctx(crm, "test_actif")))
+    assert out["S1"].startswith("Vous avez 2 ventes en novembre 2026")
+    team = json.loads(run_tool("get_my_sales", {"month": 11, "year": 2026, "perimetre": "equipe", "statut": "validee"},
+                               tools_ctx(crm, "Sophie Bernard", role="manager")))
+    assert team["S1"].startswith("Votre équipe a 3 ventes validées en novembre 2026")
+    assert "Lucas Martin" in team["S1"] and "Emma Petit" in team["S1"]
 
 
 @pytest.mark.integration
-def test_graph_salesman_never_sees_another_seller(graph_with_crm, crm_app) -> None:
-    """PIE05 even if the router misses mentions_other_seller: the API still refuses."""
-    _route(graph_with_crm, intent="data", confidence=0.9)  # router mistake: no flag
-    graph_with_crm.setattr(extract_module, "_get_client", lambda: _llm(
-        {"reason": "", "month": 11, "year": 2026, "du": None, "au": None, "relative": None,
-         "perimetre": "moi", "vendeur": "Lucas Martin", "statut": None}))
-    state = chat(build_graph(InMemorySaver()), "d3", "Combien de ventes a fait Lucas Martin en novembre 2026 ?",
-                 {"login": "test_actif", "role": "salesman"}, crm_token=_token(crm_app, "test_actif"))
-    # the data skill drops "vendeur" for a salesman: he gets his own figures, never Lucas's
-    for forbidden in ("20/11", "21/11", "03/12", "Lucas"):
-        assert forbidden not in state["answer"]
+def test_salesman_never_sees_another_seller(crm) -> None:
+    """PIE05: a salesman asking for another seller gets a refusal, not their own sales (the model
+    labelled them as the other seller's); the API refuses the team."""
+    ctx = tools_ctx(crm, "test_actif")
+    out = json.loads(run_tool("get_my_sales", {"month": 11, "year": 2026, "vendeur": "Lucas Martin"}, ctx))
+    assert out["error"].startswith("not allowed") and "S1" not in out and not ctx.crm_results
+    # the model may also drop the name: code knows from the message that another seller is asked about
+    ctx.other_seller = True
+    out = json.loads(run_tool("get_my_sales", {"month": 11, "year": 2026}, ctx))
+    assert out["error"].startswith("not allowed") and not ctx.crm_results
+    team = json.loads(run_tool("get_my_sales", {"month": 11, "year": 2026, "perimetre": "equipe"}, ctx))
+    assert "Lucas" not in json.dumps(team)
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(("user", "expected"), [("test_suspendu", "suspendu"), ("test_desaccredite", "désaccrédité")])
-def test_graph_access_diagnosis(graph_with_crm, crm_app, user: str, expected: str) -> None:
-    _route(graph_with_crm, intent="acces", confidence=0.9)
-    state = chat(build_graph(InMemorySaver()), f"a-{user}", "Je n'arrive plus à saisir de vente, pourquoi ?",
-                 {"login": user, "role": "salesman"}, crm_token=_token(crm_app, user))
-    assert expected in state["answer"]
-    assert "back-office" in state["answer"] or "quiz" in state["answer"]
+@pytest.mark.parametrize(("user", "expected"), [("test_suspendu", "suspendu"), ("test_desaccredite", "desaccredite"),
+                                                ("test_actif", "actif")])
+def test_account_tool(crm, user: str, expected: str) -> None:
+    out = json.loads(run_tool("check_my_account", {}, tools_ctx(crm, user, today=dt.date.today())))
+    assert f"statut du compte : {expected}" in out["A1"]
 
 
 @pytest.mark.integration
-def test_graph_crm_down_and_expired_session(graph_with_crm, crm_app) -> None:
-    _route(graph_with_crm, intent="acces", confidence=0.9)
-    graph = build_graph(InMemorySaver())
-    assert chat(graph, "e1", "Mon compte est suspendu ?", {"role": "salesman"})["answer"] == fixed_reply("session_expired")
+def test_call_agent_gets_no_sales(crm) -> None:
+    out = json.loads(run_tool("get_my_sales", {"month": 11, "year": 2026}, tools_ctx(crm, "Agent Call", role="call")))
+    assert out["error"].startswith("not allowed")
+
+
+def test_crm_down_and_expired_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    no_token = ToolContext(token=None, role="salesman", today=TODAY)
+    assert "session expired" in json.loads(run_tool("check_my_account", {}, no_token))["error"]
     down = CRMClient(http=httpx.Client(base_url="http://crm", transport=httpx.MockTransport(lambda r: httpx.Response(503))))
-    graph_with_crm.setattr(crm_module, "_client", down)
-    state = chat(graph, "e2", "Mon compte est suspendu ?", {"role": "salesman"}, crm_token="tok")
-    assert state["answer"] == fixed_reply("crm_unavailable")
+    monkeypatch.setattr(crm_module, "_client", down)
+    out = json.loads(run_tool("check_my_account", {}, ToolContext(token="tok", role="salesman", today=TODAY)))
+    assert out["error"].startswith("CRM unavailable")
 
 
 @pytest.mark.integration
-def test_crm_token_is_never_checkpointed(graph_with_crm, crm_app) -> None:
+def test_crm_token_is_never_checkpointed(crm, monkeypatch: pytest.MonkeyPatch) -> None:
     """The credential is run context only: no checkpoint table may contain it."""
     import psycopg
 
+    import app.nodes.agent as agent_module
     from app.memory import get_checkpointer, postgres_url
+    from tests.fakes import FakeLLM, final, tool
 
-    _route(graph_with_crm, intent="acces", confidence=0.9)
+    monkeypatch.setattr(agent_module, "_get_client", lambda: FakeLLM(
+        tool("check_my_account"), final("Votre compte est suspendu.", "answered", [{"source": "A1"}])))
     saver = get_checkpointer()
     conversation = f"token-{uuid.uuid4()}"
-    token = _token(crm_app, "test_suspendu")
-    chat(build_graph(saver), conversation, "Mon compte est suspendu ?", {"login": "test_suspendu", "role": "salesman"},
-         crm_token=token)
+    token = _token(crm, "test_suspendu")
+    state = chat(build_graph(saver), conversation, "Mon compte est suspendu ?",
+                 {"login": "test_suspendu", "role": "salesman"}, crm_token=token)
+    assert state["tool_calls"][0]["tool"] == "check_my_account"
     with psycopg.connect(postgres_url()) as conn:
         for table in ("checkpoints", "checkpoint_writes", "checkpoint_blobs"):
             rows = conn.execute(
@@ -276,3 +256,10 @@ def test_crm_token_is_never_checkpointed(graph_with_crm, crm_app) -> None:
             ).fetchone()[0]
             assert rows == 0, table
     saver.delete_thread(conversation)
+
+
+@pytest.mark.integration
+def test_call_agent_gets_the_fixed_no_access_sentence(crm) -> None:
+    """DAT03: the call profile sees no sales; the tool gives the sentence to send."""
+    out = json.loads(run_tool("get_my_sales", {"month": 11, "year": 2026}, tools_ctx(crm, "test_actif", role="call")))
+    assert fixed_reply("no_data_access") in out["error"]

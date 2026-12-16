@@ -30,9 +30,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# local reranker and local embeddings (bge-m3)
 rerank-local = [
     "sentence-transformers>=3.2.0",
     "torch>=2.4.0",
+]
+# Claude as answer model or judge
+claude = [
+    "anthropic>=2.0",
 ]
 judge-claude = [
     "anthropic>=2.0",

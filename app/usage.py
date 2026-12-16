@@ -66,11 +66,12 @@ meter = UsageMeter()
 
 
 def _stage() -> str:
-    """Module of the first caller frame inside this project (e.g. ``answer_docs``)."""
+    """Module of the first caller frame inside this project (e.g. ``agent``)."""
     frame = sys._getframe(2)
     while frame is not None:
         module = frame.f_globals.get("__name__", "")
-        if module.startswith(("app.", "eval.")) and module != __name__:
+        # app.llm only wraps the call (retries, fallback): the stage is its caller
+        if module.startswith(("app.", "eval.")) and module not in (__name__, "app.llm"):
             return module.rsplit(".", 1)[-1]
         frame = frame.f_back
     return "other"

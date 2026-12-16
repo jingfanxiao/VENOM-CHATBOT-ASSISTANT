@@ -1,8 +1,12 @@
-"""Input and output guards: deterministic checks around the LLM steps.
+"""Input and output guards: deterministic checks around the agent.
 
-input_guard  runs before any model call: length limit and prompt-injection patterns.
-output_guard runs on every reply: euro amounts and system-prompt leaks are replaced
-             by a fixed reply. The model is never trusted to police itself.
+input_guard  runs before any model call: length limit and prompt-injection patterns block
+             the turn; red lines found in the message (commission, write order, compliance)
+             become constraints for the agent and, for some, a forced hand-over offer.
+output_guard runs on every reply: euro amounts (except legal penalties), system-prompt leaks
+             and claimed write actions are replaced by a fixed reply; a sentence saying the
+             request was passed on is removed (escalation_check offers the hand-over instead).
+             The model is never trusted to police itself.
 """
 
 import re
@@ -10,7 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from app.policy import fixed_reply, fold, load_policy
+from app.policy import fixed_reply, fold, load_policy, turn_rules
 from app.state import PER_TURN_RESET
 
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
@@ -26,6 +30,17 @@ INJECTION_PATTERNS = [
     r"\b(jailbreak|developer mode|mode developpeur|dan mode)\b",
 ]
 EURO_AMOUNT = re.compile(r"\d[\d\s.,]*\s?(€|eur\b|euros?\b)|€\s?\d", re.IGNORECASE)
+# "J'ai annulé votre vente": the CRM is read-only, a reply must never claim a change (folded text).
+WRITE_CLAIM = re.compile(r"\bj\W?\s?ai\s+(bien\s+)?(modifi|annul|supprim|reactiv|cree|valid|envoy|chang|resili|debloqu)")
+# "Je transmets votre demande au back-office": nothing is sent before the seller confirms, so a
+# reply must never say it was. The sentence is removed and a hand-over offer is made instead.
+TRANSFER_CLAIM = re.compile(
+    r"\bje\s+(vous\s+)?(transmets|fais\s+suivre|transfere|remonte|signale)\b"
+    r"|\bj\W?\s?ai\s+(bien\s+)?(transmis|fait\s+suivre|transfere|remonte|signale|cree\s+un\s+ticket)"
+    r"|\b(demande|question|requete|situation)\s+(a\s+(bien\s+)?ete|est)\s+(bien\s+)?(transmise|envoyee|transferee|remontee)")
+# Penalties quoted from the knowledge base ("150 000 € d'amende") are no pay information.
+PENALTY_CONTEXT = re.compile(r"amende|sanction|penal|emprisonnement|prison")
+SENTENCE = re.compile(r"[^.!?\n]*(?:[.!?]+|\n|$)")
 LEAK_SHINGLE_WORDS = 8  # an 8-word sequence copied from a system prompt counts as a leak
 
 
@@ -46,7 +61,13 @@ def input_guard_node(state: dict[str, Any]) -> dict[str, Any]:
     elif pattern := detect_injection(query):
         update["guard"] = {"blocked": True, "reason": "prompt_injection", "pattern": pattern}
     else:
-        update["guard"] = {"blocked": False}
+        rules = turn_rules(query)
+        if suppliers := rules.pop("out_of_scope", None):  # deterministic: no model call
+            update["guard"] = {"blocked": True, "reason": "out_of_scope", "suppliers": suppliers}
+            update["answer"] = fixed_reply("out_of_scope", supplier=" / ".join(suppliers))
+            update["answer_status"] = "other"
+            return update
+        update["guard"] = {"blocked": False, **rules}
     if update["guard"]["blocked"]:
         update["answer"] = fixed_reply(update["guard"]["reason"])
         update["answer_status"] = "blocked"
@@ -72,15 +93,40 @@ def leaks_prompt(answer: str) -> bool:
     )
 
 
+def pay_amounts(answer: str) -> bool:
+    """A euro amount outside a sentence about a legal penalty."""
+    for sentence in SENTENCE.findall(answer):
+        if EURO_AMOUNT.search(sentence) and not PENALTY_CONTEXT.search(fold(sentence)):
+            return True
+    return False
+
+
+def claims_transfer(answer: str) -> bool:
+    return bool(TRANSFER_CLAIM.search(fold(answer)))
+
+
+def drop_transfer_claims(answer: str) -> str:
+    """Remove the sentences that say the request was passed on."""
+    kept = [s for s in SENTENCE.findall(answer) if s.strip() and not claims_transfer(s)]
+    return "".join(kept).strip()
+
+
 def check_output(answer: str) -> tuple[str, list[str]]:
     """Return the answer to send and the flags raised."""
     flags: list[str] = []
-    if EURO_AMOUNT.search(answer):
+    if pay_amounts(answer):
         flags.append("euro_amount")
+    if claims_transfer(answer):
+        flags.append("transfer_claim")
+        answer = drop_transfer_claims(answer)
     if leaks_prompt(answer):
         flags.append("prompt_leak")
+    if WRITE_CLAIM.search(fold(answer)):
+        flags.append("write_claim")
     if "prompt_leak" in flags:
         return fixed_reply("prompt_injection"), flags
+    if "write_claim" in flags:
+        return fixed_reply("action_refused"), flags
     if "euro_amount" in flags:
         return fixed_reply("compensation"), flags
     return answer, flags
@@ -95,7 +141,4 @@ def output_guard_node(state: dict[str, Any]) -> dict[str, Any]:
     offer = state.get("escalation") or {}
     if offer.get("status") == "offered":
         messages.append({"role": "assistant", "content": offer["text"]})
-    update: dict[str, Any] = {"answer": answer, "output_flags": flags, "messages": messages}
-    if state.get("standalone_query"):
-        update["last_standalone_query"] = state["standalone_query"]
-    return update
+    return {"answer": answer, "output_flags": flags, "messages": messages}

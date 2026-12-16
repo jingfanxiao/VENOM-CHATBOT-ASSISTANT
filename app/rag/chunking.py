@@ -1,5 +1,6 @@
 """Document chunking utilities aligned with Dify Parent-Child and Standard rules."""
 
+import re
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -23,28 +24,83 @@ class ParentChunk:
     metadata: dict = field(default_factory=dict)
 
 
+SENTENCE_END = re.compile(r"(?<=[.!?;:])\s+")
+
+
+def _units(line: str, max_chars: int) -> list[str]:
+    """A line, or its sentences, or its words: pieces that never cut a word."""
+    if len(line) <= max_chars:
+        return [line]
+    pieces: list[str] = []
+    for sentence in SENTENCE_END.split(line):
+        if len(sentence) <= max_chars:
+            pieces.append(sentence)
+            continue
+        current = ""
+        words = [w[i:i + max_chars] for w in sentence.split(" ") for i in range(0, max(len(w), 1), max_chars)]
+        for word in words:  # a "word" longer than max_chars (no spaces at all) is cut as a last resort
+            if current and len(current) + 1 + len(word) > max_chars:
+                pieces.append(current)
+                current = word
+            else:
+                current = f"{current} {word}" if current else word
+        if current:
+            pieces.append(current)
+    return pieces
+
+
+def _pack(part: str, max_chars: int) -> list[str]:
+    """Split an oversized block at line, then sentence, then word boundaries.
+
+    Lines (list items, table rows) are kept whole and packed up to ``max_chars``. A chunk
+    that continues a section starts with its context: the section heading (the block's
+    first line when it is a Markdown heading) and the last lead-in line ending with ":"
+    ("Colonne « Statut SBB » (contrôle ENGIE) :"), so an item cut from its title keeps
+    its meaning ("En attente" exists in both status columns).
+    """
+    lines = part.split("\n")
+    heading = lines[0].strip() if lines[0].lstrip().startswith("#") else ""
+    chunks: list[str] = []
+    current: list[str] = []
+    lead = ""
+
+    def prefix() -> list[str]:
+        return [x for x in (heading, lead) if x]
+
+    def budget() -> int:
+        return max(max_chars - sum(len(x) + 1 for x in prefix()), max_chars // 2)
+
+    for line in lines:
+        stripped = line.strip()
+        for unit in _units(line, budget()):
+            size = sum(len(x) + 1 for x in current)
+            if current and size + len(unit) > max_chars:
+                chunks.append("\n".join(current).strip())
+                current = [x for x in prefix() if x != stripped]
+            current.append(unit)
+        if stripped.endswith(":") and not stripped.startswith(("-", "*", "#")):
+            lead = stripped
+    if current:
+        chunks.append("\n".join(current).strip())
+    return [c for c in chunks if c]
+
+
 def _split_with_separator(
     text: str,
     separator: str,
     max_chars: int,
     chunk_overlap: int = 0,
 ) -> list[str]:
-    """Split text by separator first, then enforce max_chars length limits."""
-    raw_parts = [part.strip() for part in text.split(separator) if part.strip()]
+    """Split text by separator first, then pack oversized blocks without cutting words.
+
+    ``chunk_overlap`` is kept for compatibility; blocks are no longer cut with a sliding
+    window (it cut sentences and words, e.g. "le pr|oblème", and quotes failed across it).
+    """
     chunks: list[str] = []
-
-    for part in raw_parts:
-        if len(part) <= max_chars:
-            chunks.append(part)
+    for part in (p.strip() for p in text.split(separator)):
+        if not part:
             continue
-
-        # Fallback sliding window when a single block exceeds max_chars
-        step = max(1, max_chars - chunk_overlap)
-        for start in range(0, len(part), step):
-            sub_part = part[start : start + max_chars].strip()
-            if sub_part:
-                chunks.append(sub_part)
-
+        chunks.extend([part] if len(part) <= max_chars else _pack(part, max_chars))
     return chunks
 
 

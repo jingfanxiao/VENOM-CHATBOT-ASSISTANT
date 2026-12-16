@@ -481,3 +481,43 @@ Route eval showed FAQ62 "Où trouver le barème de rémunération ?" flipping (c
 | Escalation cases | 28/28 |
 | Offers on the 16 negatives | 0 |
 | Tests | 168 passed |
+
+### Role-play feedback: ticket question, conversation window, vague messages, Mistral overload (2026-12-15)
+
+The owner role-played a seller and found four problems on ticket VN-1002.
+
+1. **The ticket rewrote a vague request as a precise one.**
+   - The seller wrote "est ce que tu peux m'aider à vendre la vente?". The ticket said "obtenir de l'aide pour
+     finaliser une vente en cours", and the summary added the account status from an unrelated turn.
+   - Fix, part 1: the ticket keeps the seller's message as written (`seller_message`, redacted). The workbench
+     shows it above the AI's version.
+   - Fix, part 2: the summary prompt takes the request in the seller's words, never makes a vague request
+     precise («Demande imprécise : « … »»), and leaves out unrelated turns.
+   - Replayed on VN-1002: «Demande imprécise : « est-ce que tu peux m'aider à vendre la vente ? »».
+2. **The workbench showed the whole conversation.**
+   - It now shows the last 5 seller turns up to the ticket message (`context_window`), with a button to show
+     everything.
+   - The summary reads the same window.
+3. **"Momentanément indisponible": Mistral 503, not the quota.**
+   - The retries worked: 6 attempts over 13 s against a fake 503 server. mistral-medium stayed overloaded
+     for longer than that.
+   - The docs skill now falls back once to mistral-small when the main model stays overloaded
+     (`complete_with_fallback`). The answer gate still checks it.
+   - This happened again during the checks: "mistral-medium-latest overloaded, answering with
+     mistral-small-latest".
+4. **"je peux plus" got the account-check answer.**
+   - New router intent `unclear`: a cut-off or too vague message gets one clarifying question from the small
+     model ("Vous ne pouvez plus faire quoi ?"), with no knowledge-base search and no hand-over offer.
+   - The rewrite step no longer completes cut-off messages.
+   - Code checks: the question must end with "?", have 5 to 300 characters' worth of words; otherwise a
+     fixed question is used.
+   - A French example in the clarify prompt was copied word for word by the model and blocked by the
+     prompt-leak guard. Examples are now described, not written out.
+
+| Check | Result |
+|---|---|
+| Route eval | 89/89 (`unclear` takes no regression question) |
+| Escalation cases | 27/28 (ED05 router noise: dissatisfied 4/4 when re-run) |
+| Offers on the 16 negatives | 0 |
+| Tests | 173 passed |
+| Browser | 8 turns → clarify → hand-over → VN-1003: seller message, 11 of 17 messages, "show all" works |

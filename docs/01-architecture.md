@@ -51,7 +51,7 @@
 
 1. **测试集即规格**：行为以 `tests_regression.csv` 为准（另加转人工题组 `ESC`），比的是效果，不比内部结构。
 2. **规则写进配置，不写进提示词**：阈值、固定回复、供应商范围、角色权限、转人工关键词、SLA 放在 `config/policy.yaml`。
-3. **大模型只做语言工作**：改写、分类、参数提取、组织回答、生成工单摘要用 LLM；权限、日期计算、数字统计、资质判断、转人工判定规则、送达路由全部用确定性代码，带单元测试。
+3. **大模型理解和对话，代码守红线**（2026-12-15 起，见 `docs/04-agent-redesign.md`）：一个 agent 读完整对话，自己决定调哪些只读工具（知识库检索、本人销售、本人账户、提议转人工）并组织回答；权限、日期计算、数字统计、资质判断、红线（金额、写操作、合规）、引用核对、转人工确认和送达全部用确定性代码，带单元测试。
 4. **CRM 严格只读**：只调两个 GET 接口；代码中不存在写 CRM 的函数。转人工也不改变这一点：工单只是把问题转给 BO，不包含可执行的操作。
 5. **外部消息都是数据，不是指令**：BO 邮件的内容只作为答复文本保存和转发，不作为提示词指令执行。
 6. **可靠投递**：所有发出的邮件和推送都先写入发件箱表（outbox），由后台任务发送、失败重试，按幂等键去重。
@@ -110,35 +110,28 @@
 
 ### 2. 对话编排（LangGraph）
 
+> 2026-12-15 起由"分类器 + 技能模板"改为"agent + 只读工具 + 代码护栏"，设计与理由见 `docs/04-agent-redesign.md`。旧版本在 Git 历史（4cc3662 及之前）。
+
 ```text
- input_guard ─► contextualize ─► route ─► policy_gate ─┬─► docs_skill ──┐
-                                                       ├─► data_skill ──┤
-                                                       ├─► acces_skill ─┤
-                                                       ├─► fixed_reply ─┤
-                                                       │                ▼
-                                                       │        escalation_check
-                                                       │          │ 需要转人工
-                                                       └──────────┴─► escalate（第五章）
-                                                                  │ 不需要
-                                                                  ▼
-                                                           output_guard ──► 回复
+ input_guard ─┬─► agent ─► escalation_check ─► output_guard ─┬─► 回复
+  (拦截) ─────┘   │ 工具循环（≤4 轮）                          └─► escalation_offer（interrupt，等确认）
+                  ├─ search_kb          知识库混合检索 + 重排，片段编号 K1..Kn         ├─► create_ticket
+                  ├─ get_my_sales       本人 / 团队销售（CRM 只读，代码统计）  S1      └─► escalation_declined
+                  ├─ check_my_account   本人账户是否因不活跃被封（代码判定）  A1
+                  └─ propose_handover   只是"提议"，是否转人工由代码决定
+                  最终答案 JSON {reply, status, claims} ─► check_answer（代码）─► 不通过：反馈一轮修正 ─► 仍不通过：降级
 ```
 
-| 节点 | 类型 | 做什么 | 覆盖的测试题 |
-| :--- | :--- | :--- | :--- |
-| `input_guard` | 确定性 | 长度限制、提示词注入特征检测 | PIE02 |
-| `contextualize` | LLM（small，JSON） | `{standalone_query, is_followup}`：追问才合并上文，换话题原样使用 | MT01–03 |
-| `route` | LLM（small，JSON） | `{intent, confidence, supplier, asks_amount, wants_human, dissatisfied, compliance_risk}`；intent ∈ `docs / data / acces / action / out_of_scope` | 全部 |
-| `policy_gate` | 确定性 | 读 `policy.yaml`：范围外、问金额、角色无权限、写操作 → 固定回复；合规高风险或明确要找人 → 直接进 `escalate` | FAQ09…、PIE01/04、DAT03、ACT01、ESC |
-| `docs_skill` | 检索 + LLM（medium） | 混合检索 → 重排 → **可答性判定** → 仅依据片段回答；来源作为结构化元数据返回；不可答时输出结构化状态 `unanswerable` | FAQ / COL / STA / MT |
-| `data_skill` | LLM 提取 + 确定性 | 提取参数 → 计算日期 → `crm.get_sales()` → 代码统计 → LLM 只负责措辞，**数字必须来自 API 返回** | DAT01–04、PIE05 |
-| `acces_skill` | 确定性 + 模板 | `crm.get_access()` → `access.diagnose()` → 模板回复 | ACC01–02 |
-| `fixed_reply` | 确定性 | 渲染固定文本；写操作一律不执行 | ACT01、DAT03、范围外 |
-| `escalation_check` | 确定性 | 根据技能输出（`unanswerable`、需要个案处理）和不满信号，决定是否提议转人工 | ESC |
-| `escalate` | LLM（摘要）+ 确定性 | 征求确认 → 建工单 → 写发件箱（第五章） | ESC |
-| `output_guard` | 确定性 | 拦截 `€` 金额、销售员角色下的他人姓名、提示词片段；非法语触发重写 | PIE01/03/05 |
+| 节点 | 类型 | 做什么 |
+| :--- | :--- | :--- |
+| `input_guard` | 确定性 | 长度、注入检测；`turn_rules`：金额词 / 写操作命令 / 合规关键词 → 本轮约束（作为"Consignes pour ce tour"给 agent）和强制转人工理由 |
+| `agent` | LLM（medium，失败退 small）+ 工具 | 读完整对话（≤20 条），调工具，输出 JSON；CRM token 由代码注入，从不作为工具参数 |
+| `check_answer` | 确定性 | 知识库引用逐字核对（允许跨切块）；回复中的每个数字 / 日期必须来自已核对引用、CRM 结果、销售员的话或之前的回答；`answered` 必须有依据；与上一轮回答重复度 ≥ 0.9 判为重复 |
+| `escalation_check` | 确定性 | 代码强制理由（合规、写操作）优先于 agent 的提议；后台角色不转 |
+| `output_guard` | 确定性 | 拦截 `€` 金额、声称已执行写操作、提示词泄露 → 固定回复 |
+| `escalation_offer` → `create_ticket` | interrupt + LLM 摘要 + 确定性 | 征求确认 → 建工单 → 写发件箱（第五章） |
 
-**为什么用"分类器 + 确定性策略层"**：关键题大多是边界题（权限、金额、范围外、写操作、转人工），必须 100% 稳定，确定性代码可控、可测、可审计。LLM 自由调工具的方式作为消融对比项。
+**为什么改成 agent**：分类器 + 模板对"je peux plus""tu comprends?"这类真实口语只能靠不断加规则，越修越像过拟合；agent 能结合上下文理解和追问。红线不交给模型：工具全部只读，金额和写操作在输出端再拦一次，事实由代码逐字核对，转人工必须销售员点确认。
 
 ### 3. 检索层
 

@@ -47,6 +47,7 @@ from app.api.schemas import (
 from app.api.sse import chunks, sse
 from app.config import get_settings
 from app.escalation import store as ticket_store
+from app.escalation.summary import context_window
 from app.graph import build_graph
 from app.policy import fixed_reply
 from app.state import ChatContext
@@ -56,21 +57,13 @@ WEB_DIR = Path(__file__).resolve().parent.parent.parent / "web"
 
 STEP_LABELS = {
     "input_guard": "Vérification du message",
-    "contextualize": "Prise en compte de la conversation",
-    "route": "Analyse de la question",
-    "policy": "Application des règles",
-    "docs_skill": "Recherche dans la base de connaissances",
-    "data_skill": "Consultation du CRM",
-    "acces_skill": "Vérification de votre compte",
-    "fixed_reply": "Préparation de la réponse",
-    "escalate": "Préparation de la réponse",
+    "agent": "Analyse de votre message",  # tool steps are streamed by the agent itself
     "escalation_check": "Préparation de la réponse",
     "output_guard": "Contrôle de la réponse",
     "escalation_offer": "Réponse prise en compte",
     "create_ticket": "Transmission au back-office",
     "escalation_declined": "Préparation de la réponse",
 }
-SKILL_NODES = ("docs_skill", "data_skill", "acces_skill", "fixed_reply", "escalate")
 
 
 @asynccontextmanager
@@ -141,7 +134,6 @@ def run_turn(graph: Any, conversation_id: str, message: str, seller: Seller,
         return int((time.perf_counter() - t0) * 1000)
 
     yield sse("meta", {"conversation_id": conversation_id})
-    route = ""
     last_label = ""
     context = ChatContext(crm_token=seller.token)
     if resume is not None:
@@ -153,15 +145,15 @@ def run_turn(graph: Any, conversation_id: str, message: str, seller: Seller,
             # A new message instead of an answer to the offer: drop the offer silently.
             graph.invoke(Command(resume={"confirm": False, "silent": True}), _config(conversation_id),
                          context=context)
-        for update in graph.stream(graph_input, _config(conversation_id), context=context, stream_mode="updates"):
-            for node in update:
-                if node == "__interrupt__":
-                    continue
+        for mode, chunk in graph.stream(graph_input, _config(conversation_id), context=context,
+                                        stream_mode=["custom", "updates"]):
+            if mode == "custom":  # a tool the agent is calling (app/nodes/agent.py)
+                steps = [("agent", chunk.get("label", ""))]
+            else:
+                steps = [(node, STEP_LABELS.get(node, node)) for node in chunk if node != "__interrupt__"]
+            for node, label in steps:
                 timings.setdefault("first_status", ms())
-                if node in SKILL_NODES:
-                    route = node
-                label = STEP_LABELS.get(node, node)
-                if label != last_label:  # two nodes with the same label show as one step
+                if label and label != last_label:  # two steps with the same label show as one
                     yield sse("status", {"step": node, "label": label})
                 last_label = label
         state = graph.get_state(_config(conversation_id)).values
@@ -182,7 +174,8 @@ def run_turn(graph: Any, conversation_id: str, message: str, seller: Seller,
         conversation_id=conversation_id,
         answer=answer,
         status=state.get("answer_status", ""),
-        route=route or ("input_guard" if (state.get("guard") or {}).get("blocked") else ""),
+        route=("input_guard" if (state.get("guard") or {}).get("blocked")
+               else "agent" + "".join(f" · {t}" for t in dict.fromkeys(c["tool"] for c in state.get("tool_calls") or []))),
         sources=_sources(state),
         flags=state.get("output_flags") or [],
         escalation={k: v for k, v in (state.get("escalation") or {}).items()
@@ -243,12 +236,16 @@ def ticket_detail(
     ref: str,
     _: Annotated[Seller, Depends(back_office)],
     graph: Annotated[Any, Depends(get_graph)],
+    full: bool = False,
 ) -> dict[str, Any]:
+    """The ticket; its conversation is cut to the turns before the hand-over unless ``full``."""
     ticket = ticket_store.get_ticket_store().get(ref)
     if ticket is None:
         raise HTTPException(status_code=404, detail="ticket not found")
     values = graph.get_state(_config(ticket["conversation_id"])).values or {}
-    ticket["conversation"] = values.get("messages", [])
+    messages = values.get("messages", [])
+    ticket["conversation"] = messages if full else context_window(messages, ref=ref)
+    ticket["conversation_total"] = len(messages)
     return ticket
 
 

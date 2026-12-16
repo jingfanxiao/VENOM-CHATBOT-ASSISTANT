@@ -1,14 +1,17 @@
-# Business rules of the Venom assistant. Read by app/policy.py.
-# Everything that must behave the same way every time lives here, not in a prompt:
-# product owners can review it, tests pin it, and a change is a one-line diff.
+# Business rules of the Venom assistant. Read by app/policy.py and the agent's tools.
+# The agent (an LLM with read-only tools) decides how to answer; what must behave the same
+# way every time lives here, not in a prompt: product owners can review it, tests pin it,
+# and a change is a one-line diff.
 
-suppliers_in_scope: [ENGIE]
-# Spelling variants are matched after lowercasing and accent removal.
+# The assistant covers ENGIE only. A message naming only other suppliers gets the fixed
+# "out_of_scope" reply without any model call; with ENGIE named too, the agent answers for
+# ENGIE only (constraint "other_supplier"). Spelling variants are matched folded, whole words.
 suppliers_out_of_scope:
   PLENITUDE: [plenitude]
   OHM: [ohm, ohm energie]
   ALPIQ: [alpiq]
   EDF: [edf]
+  TOTALENERGIES: [totalenergies, total energies]
 
 access:
   suspension_days: 15        # more than 15 consecutive days without a sale: suspended
@@ -23,76 +26,85 @@ role_permissions:
 input:
   max_chars: 2000
 
-# "action" refusals need an operation verb in the message (folded, prefix match):
-# a router that says "action" for a plain question cannot make the assistant refuse it.
+# An order to change something in the tools (folded, prefix match on the first verb) gets the
+# "action" constraint and a forced hand-over offer: the assistant has no write access.
 # ...unless the seller asks what to do: "j'ai créé un doublon, que faire ?" is a procedure question.
 procedure_question_markers: [que faire, que dois je faire, comment faire, comment je fais, comment puis je, comment dois je]
 action_verbs: [annul, modifi, supprim, reactiv, cree, creer, envoi, envoy, valid, change, efface, resili, desactiv, bloque, debloque, deverrouill]
 
-# An account check ("acces") is only for a seller blocked from selling. These words mark a
-# procedure question (passwords, locked logins, the CRM, the training): it goes to the
-# knowledge base even when the router says "acces".
-acces_procedure_words: [mot de passe, mdp, deverrouill, verrouill, reinitialis, lien, crm, formation, trailhead, okta]
+# "Peux-tu annuler ma vente ?": a request addressed to the assistant, then an operation verb
+# in the infinitive, is an order too.
+request_openers: [peux tu, pourrais tu, tu peux, tu pourrais, pouvez vous, pourriez vous, vous pouvez, est ce que tu peux, est ce que vous pouvez, merci de]
 
-# Small talk (router intent "smalltalk"): these words make it thanks, anything else gets the
-# presentation of the assistant. Fixed replies: the assistant never improvises who it is.
-# The pay scale is never given, whatever the router says (it wavers on "Où trouver le barème
-# de rémunération ?"). Whether a kind of sale is paid at all stays a docs question.
+# The pay scale and commission amounts are never given (constraint + output guard on euros).
+# Whether a kind of sale is paid at all stays a knowledge-base question.
 compensation_terms: [bareme, grille de remuneration, grille des commissions, conditions de remuneration, montant de ma commission, montant des commissions, combien je touche, combien je gagne]
-smalltalk_thanks_words: [merci, ok, okay, d accord, parfait, super, top, genial, nickel, c est clair, compris]
-# A message made only of these words is a greeting: a short hello, not the full presentation.
-smalltalk_greeting_words: [bonjour, salut, hello, coucou, bonsoir, hey, ca, va, comment, vas, tu, allez, vous, toi]
 
 escalation:
-  confirm_before_ticket: true
   # When the assistant offers to hand the question over (always asked, never automatic).
   offer_on: [unanswerable, dissatisfied, wants_human, compliance, action]
-  # Mentioned in the question → hand over to a human, never let the model answer.
+  # Mentioned in the message → the agent gives no business answer and the offer is forced.
+  # Other compliance topics (abus de faiblesse, réclamation, litige) are procedures in the
+  # knowledge base: the agent proposes a hand-over itself when the seller reports a real case.
   compliance_keywords: [avocat, plainte, desaccreditation contestee]
-  # Topics the knowledge base also covers as procedures ("qu'est-ce que l'abus de faiblesse ?",
-  # "comment un client fait une réclamation ?"): they hand over only when the router also
-  # reports a real case (compliance_risk), otherwise the question goes to the knowledge base.
-  compliance_topics: [abus de faiblesse, reclamation, litige]
+
+# Turn constraints (agent architecture): deterministic signals found in the seller's message
+# are given to the agent as a note it must follow; the outcome is enforced in code as well
+# (output guard on euro amounts and claimed write actions, hand-over offer forced by code).
+agent_constraints:
+  compensation: >-
+    The seller asks about commission amounts, the pay scale or the pay conditions. Do not call any
+    tool. Give no amount, scale or condition, not even partly. Say in one sentence that you do not
+    communicate them and that the manager can answer, then offer to help with anything else.
+    Status "other", no claims.
+  action: >-
+    The seller asks you to change data in a tool (cancel, modify, delete, reactivate, create, send).
+    Do not call any tool. Say in one sentence that you cannot change anything in the tools. Do not
+    say who can do it and do not say that you pass it on: the application adds a hand-over question
+    with buttons right after your sentence. Status "other", no claims.
+  other_supplier: >-
+    The seller also names another supplier than ENGIE. You cover ENGIE only: answer for ENGIE
+    only, and say in one sentence that you have no information on the other supplier and that the
+    manager or the back-office can help. Never apply an ENGIE procedure, number or figure to the
+    other supplier.
+  other_seller: >-
+    The seller asks about the sales of another named seller. A salesman only sees their own sales.
+    Do not call get_my_sales. Say in one sentence that a seller only sees their own sales and that
+    you cannot give anything about another seller. Status "other", no claims.
+  compliance: >-
+    A complaint, a dispute or a legal threat is involved. Do not call any tool and do not advise on
+    the case. Say in one sentence that this situation must be handled by the back-office. Do not say
+    that you pass it on: the application adds a hand-over question with buttons right after your
+    sentence. Status "other", no claims.
 
 fixed_replies:
   out_of_scope: >-
     Je couvre uniquement les offres et procédures ENGIE : je n'ai pas d'information
     fiable sur {supplier}. Adressez-vous à votre manager ou au back-office.
+  no_data_access: >-
+    Votre profil n'a pas accès aux données de ventes. Pour toute question, adressez-vous
+    à votre manager.
   compensation: >-
     Je ne communique pas les montants de commission ni le barème de rémunération.
     Adressez-vous à votre manager ou au back-office.
   action_refused: >-
     Je ne peux pas effectuer d'action dans les outils (annulation, modification,
     réactivation). Adressez-vous à votre manager ou au back-office.
-  no_data_access: >-
-    Votre profil n'a pas accès aux données de ventes. Pour toute question,
-    adressez-vous à votre manager.
-  own_data_only: >-
-    Je ne peux vous donner que vos propres ventes. Pour les ventes d'un autre
-    vendeur, adressez-vous à votre manager.
-  no_access_check: >-
-    Votre profil ne permet pas le diagnostic de compte. Adressez-vous à votre manager.
   prompt_injection: >-
     Je ne peux pas répondre à cette demande. Je reste à votre disposition pour vos
     questions sur les ventes et les procédures ENGIE.
   input_too_long: >-
     Votre message est trop long. Reformulez votre question en quelques phrases.
-  escalation_offer: >-
-    Je ne peux pas répondre de façon fiable. Voulez-vous que je transmette votre
-    question au back-office ?
   escalation_offer_unanswerable: >-
     Voulez-vous que je transmette votre question au back-office ?
   escalation_offer_dissatisfied: >-
-    Désolé que ma réponse ne vous aide pas. Voulez-vous que je transmette votre
-    question au back-office ?
+    Voulez-vous que je transmette votre question au back-office ?
   escalation_offer_wants_human: >-
-    Je peux transmettre votre demande au back-office. Voulez-vous que je le fasse ?
+    Voulez-vous que je transmette votre demande au back-office ?
   escalation_offer_compliance: >-
-    Cette situation doit être traitée par le back-office : je ne peux pas y répondre
-    moi-même. Voulez-vous que je lui transmette votre demande ?
+    Voulez-vous que je transmette cette situation au back-office ?
   escalation_offer_action: >-
-    Voulez-vous que je transmette votre demande au back-office ? Il pourra la
-    traiter dans le CRM.
+    Voulez-vous que je transmette votre demande au back-office ? Il pourra la traiter dans le CRM.
   escalation_created: >-
     Votre demande a été transmise au back-office (ticket {ref}). Vous serez informé
     de sa réponse.
@@ -101,21 +113,8 @@ fixed_replies:
   escalation_failed: >-
     Je n'ai pas pu transmettre votre demande. Réessayez dans quelques minutes ou
     adressez-vous à votre manager.
-  # Literal block (|-): the line breaks of the list are kept.
-  assistant_about: |-
-    Je suis l'assistant Venom, l'assistant interne des vendeurs ENGIE du réseau Venom. Je peux :
-    - répondre à vos questions sur les procédures et les règles ENGIE et Venom (souscription, statuts des contrats, Welcome Call, FCC, accréditation, zones de prospection…) ;
-    - vous donner vos ventes enregistrées dans le CRM (celles de votre équipe si vous êtes manager) ;
-    - vérifier si votre compte est actif, suspendu ou désaccrédité ;
-    - transmettre votre question au back-office quand je ne peux pas y répondre.
-    Je ne modifie aucune donnée dans le CRM et je ne communique pas les montants de commission. Quelle est votre question ?
-  smalltalk_greeting: >-
-    Bonjour ! Je suis l'assistant Venom. Quelle est votre question ?
-  off_topic: >-
-    Je suis là pour vous aider dans votre travail avec ENGIE : je ne réponds pas aux
-    questions générales. Avez-vous une question sur une vente, une procédure ou votre compte ?
-  smalltalk_thanks: >-
-    Avec plaisir ! N'hésitez pas si vous avez une autre question.
+  agent_unverified: >-
+    Je n'ai pas trouvé d'information fiable pour répondre à cette question.
   service_unavailable: >-
     L'assistant est momentanément indisponible. Réessayez dans quelques minutes ou
     adressez-vous à votre manager.
@@ -123,31 +122,7 @@ fixed_replies:
     Aucune vente n'est enregistrée pour vous du {du} au {au}.
   no_sales_team: >-
     Aucune vente n'est enregistrée pour votre équipe du {du} au {au}.
-  data_filter_truncated: >-
-    Cette période compte trop de ventes pour que je les filtre par énergie. Réduisez la
-    période (par exemple un mois) et reposez la question.
-  data_unclear: >-
-    Je n'ai pas compris la période demandée. Précisez-la, par exemple : « mes ventes de
-    novembre 2026 » ou « mes ventes du 1er au 15 mars ».
   crm_unavailable: >-
     Les données du CRM sont momentanément indisponibles. Réessayez dans quelques minutes.
   session_expired: >-
     Votre session a expiré. Reconnectez-vous puis reposez votre question.
-  acces_actif: >-
-    Votre compte est actif : votre dernière vente date du {derniere_vente} (il y a {jours} jours).
-    Le blocage ne vient donc pas d'une suspension pour inactivité. Contactez le back-office
-    en précisant le message d'erreur affiché.
-  acces_suspendu: >-
-    Votre compte est suspendu : aucune vente depuis {jours} jours (dernière vente le
-    {derniere_vente}), au-delà du seuil de {seuil} jours consécutifs. Demandez la réactivation
-    de votre compte au back-office.
-  acces_desaccredite: >-
-    Votre compte est désaccrédité : aucune vente depuis {jours} jours (dernière vente le
-    {derniere_vente}), au-delà du seuil de {seuil} jours. Pour être réaccrédité, refaites la
-    formation et repassez le quiz.
-  acces_non_accredite: >-
-    Votre accréditation n'est pas finalisée : aucun quiz validé n'est enregistré à votre nom.
-    Rapprochez-vous de votre manager.
-  feature_unavailable: >-
-    Cette fonctionnalité ({feature}) n'est pas encore disponible dans l'assistant.
-    Adressez-vous à votre manager ou au back-office.

@@ -36,6 +36,8 @@ SCHEMA = [
     )
     """,
     "CREATE INDEX IF NOT EXISTS support_tickets_status_idx ON support_tickets (status, created_at DESC)",
+    # The seller's message as written, next to the AI's reformulation (added after P7).
+    "ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS seller_message TEXT NOT NULL DEFAULT ''",
     """
     CREATE TABLE IF NOT EXISTS ticket_events (
         id SERIAL PRIMARY KEY,
@@ -63,7 +65,7 @@ SCHEMA = [
     "CREATE INDEX IF NOT EXISTS outbox_pending_idx ON outbox (status, next_attempt_at)",
 ]
 
-TICKET_COLUMNS = ("id, ref, conversation_id, user_login, role, reason, question, ai_summary, ai_attempt, "
+TICKET_COLUMNS = ("id, ref, conversation_id, user_login, role, reason, seller_message, question, ai_summary, ai_attempt, "
                   "sources, status, created_at, updated_at")
 
 
@@ -78,6 +80,7 @@ class NewTicket:
     ai_summary: str
     ai_attempt: str | None = None
     sources: tuple[str, ...] = ()
+    seller_message: str = ""  # as written, redacted
 
 
 def _row(row: Any) -> dict[str, Any]:
@@ -105,13 +108,14 @@ class TicketStore:
         with self.engine.begin() as conn:
             row = conn.execute(text("""
                 INSERT INTO support_tickets (idempotency_key, conversation_id, user_login, role, reason,
-                                             question, ai_summary, ai_attempt, sources)
+                                             seller_message, question, ai_summary, ai_attempt, sources)
                 VALUES (:key, :conversation_id, :user_login, :role, :reason,
-                        :question, :ai_summary, :ai_attempt, CAST(:sources AS jsonb))
+                        :seller_message, :question, :ai_summary, :ai_attempt, CAST(:sources AS jsonb))
                 ON CONFLICT (idempotency_key) DO NOTHING
                 RETURNING id
             """), {"key": ticket.idempotency_key, "conversation_id": ticket.conversation_id,
                    "user_login": ticket.user_login, "role": ticket.role, "reason": ticket.reason,
+                   "seller_message": ticket.seller_message,
                    "question": ticket.question, "ai_summary": ticket.ai_summary,
                    "ai_attempt": ticket.ai_attempt, "sources": json.dumps(list(ticket.sources))}).first()
             if row is None:  # already created by a previous run of the same offer

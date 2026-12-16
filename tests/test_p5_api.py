@@ -8,13 +8,13 @@ import pytest
 from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import InMemorySaver
 
-import app.nodes.answer_docs as answer_docs_module
-import app.nodes.route as route_module
+import app.agent.tools as tools_module
+import app.nodes.agent as agent_module
 from app.api.main import app
 from app.graph import build_graph
 from app.policy import fixed_reply
-from app.state import RouteResult
 from mock_crm.auth import issue_token
+from tests.fakes import RETRACTATION, FakeLLM, FakeRetriever, docs_responder
 
 
 def parse_sse(body: str) -> list[tuple[str, dict]]:
@@ -26,13 +26,15 @@ def parse_sse(body: str) -> list[tuple[str, dict]]:
 
 
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
-    monkeypatch.setattr(route_module, "classify", lambda text, client=None: RouteResult(intent="docs"))
-    monkeypatch.setattr(answer_docs_module, "answer_docs", lambda query, top_k=8: {
-        "answer": "Le délai de rétractation est de 14 jours.", "status": "answered",
-        "evidence": [{"doc": 1, "quote": "14 jours"}],
-        "retrieved_docs": [{"source_file": "parent-child/Retractation.pdf"}],
-    })
+def llm(monkeypatch: pytest.MonkeyPatch) -> FakeLLM:
+    fake = FakeLLM(default=docs_responder)
+    monkeypatch.setattr(agent_module, "_get_client", lambda: fake)
+    monkeypatch.setattr(tools_module, "get_retriever", lambda: FakeRetriever(RETRACTATION))
+    return fake
+
+
+@pytest.fixture
+def client(llm: FakeLLM) -> TestClient:
     app.state.graph = build_graph(InMemorySaver())
     with TestClient(app) as test_client:
         yield test_client
@@ -53,11 +55,12 @@ def test_chat_streams_status_then_answer_then_done(client: TestClient) -> None:
     assert kinds.index("status") < kinds.index("answer")  # progress before text
     assert "".join(d["text"] for k, d in events if k == "answer") == "Le délai de rétractation est de 14 jours."
     done = events[-1][1]
-    assert done["status"] == "answered" and done["route"] == "docs_skill"
-    assert done["sources"] == ["Retractation.pdf"]
+    assert done["status"] == "answered" and done["route"] == "agent · search_kb"
+    assert done["sources"] == ["Retractation.md"]
     assert {"first_status", "answer_ready", "total"} <= set(done["timings_ms"])
-    steps = [d["step"] for k, d in events if k == "status"]
-    assert steps[0] == "input_guard" and steps[-1] == "output_guard"
+    labels = [d["label"] for k, d in events if k == "status"]
+    assert labels[0] == "Vérification du message" and labels[-1] == "Contrôle de la réponse"
+    assert "Recherche dans la base de connaissances" in labels  # the tool step is streamed
 
 
 def test_conversation_continues_and_history_is_owned(client: TestClient) -> None:
@@ -86,11 +89,11 @@ def test_expired_token_is_rejected(client: TestClient) -> None:
     assert client.post("/chat", json={"message": "x"}, headers=auth(minutes=-1)).status_code == 401
 
 
-def test_role_comes_from_the_token_not_the_body(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(route_module, "classify", lambda text, client=None: RouteResult(intent="data"))
+def test_role_comes_from_the_token_not_the_body(client: TestClient, llm: FakeLLM) -> None:
     body = {"message": "Combien de ventes en novembre 2026 ?", "role": "manager", "user": "sophie.bernard"}
-    events = parse_sse(client.post("/chat", json=body, headers=auth("agent.call", "call")).text)
-    assert events[-1][1]["answer"] == fixed_reply("no_data_access")
+    client.post("/chat", json=body, headers=auth("agent.call", "call"))
+    note = llm.requests[-1]["messages"][-1]["content"]
+    assert "agent.call" in note and "agent du service call" in note and "manager" not in note
 
 
 def test_invalid_conversation_id_is_rejected(client: TestClient) -> None:

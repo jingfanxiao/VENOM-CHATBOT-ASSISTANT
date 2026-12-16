@@ -1,6 +1,11 @@
-"""Hybrid retriever combining pgvector cosine search and PostgreSQL French FTS via RRF."""
+"""Hybrid retriever combining pgvector cosine search and PostgreSQL French FTS via RRF.
+
+If the embedding of the query fails (provider down, no credit), the search goes on with the
+French full-text search alone: fewer synonyms found, but the assistant keeps answering.
+"""
 
 import argparse
+import logging
 import os
 from typing import Any
 
@@ -8,10 +13,15 @@ import sqlalchemy as sa
 from sqlalchemy import text
 
 from app.config import get_settings
-from app.llm import mistral_client
+from app.rag.embeddings import embed, embedding_model_id, to_pgvector
 from app.rag.rerank import BaseReranker, RetrievedDocument, get_reranker
 
 RRF_K = 60
+logger = logging.getLogger(__name__)
+
+
+class EmbeddingMismatch(RuntimeError):
+    """The knowledge base was ingested with another embedding model than the one configured."""
 
 
 def fuse_rrf_by_parent(
@@ -67,12 +77,12 @@ class HybridRetriever:
     def __init__(
         self,
         reranker: BaseReranker | None = None,
-        candidate_k: int = 20,
+        candidate_k: int = 40,
     ) -> None:
         self.settings = get_settings()
         self.engine = sa.create_engine(self.settings.database_url)
-        self.client = mistral_client()
         self.candidate_k = candidate_k
+        self._check_embedding_model()
 
         if reranker is not None:
             self.reranker = reranker
@@ -89,14 +99,24 @@ class HybridRetriever:
             )
             self.reranker = get_reranker(provider=provider, model_name=model_name)
 
-    def _embed_query(self, query: str) -> str:
-        """Embed a single query string and format it as a pgvector literal."""
-        response = self.client.embeddings.create(
-            model=self.settings.mistral_embed_model,
-            inputs=[query],
-        )
-        vec = response.data[0].embedding
-        return "[" + ",".join(f"{v:.8f}" for v in vec) + "]"
+    def _check_embedding_model(self) -> None:
+        with self.engine.connect() as conn:
+            stored = None
+            if conn.execute(text("SELECT to_regclass('kb_meta')")).scalar():  # older databases: none
+                stored = conn.execute(text(
+                    "SELECT value FROM kb_meta WHERE key = 'embedding_model'")).scalar()
+        if stored and stored != embedding_model_id():
+            raise EmbeddingMismatch(
+                f"the knowledge base was ingested with {stored} but EMBEDDING_PROVIDER gives "
+                f"{embedding_model_id()}: re-ingest (python -m app.rag.ingest) or change the setting")
+
+    def _embed_query(self, query: str) -> str | None:
+        """The query as a pgvector literal, or None when the embedding fails (FTS only)."""
+        try:
+            return to_pgvector(embed([query])[0])
+        except Exception as exc:  # noqa: BLE001 - provider down or out of credit: degrade, do not fail
+            logger.warning("query embedding failed, full-text search only: %s", str(exc)[:200])
+            return None
 
     def _vector_search(self, conn: sa.Connection, vec_literal: str) -> list[dict[str, Any]]:
         """Retrieve top child candidates by cosine distance."""
@@ -181,11 +201,13 @@ class HybridRetriever:
 
         vec_literal = self._embed_query(query)
         with self.engine.connect() as conn:
-            vector_hits = self._vector_search(conn, vec_literal)
+            vector_hits = self._vector_search(conn, vec_literal) if vec_literal else []
             fts_hits = self._fts_search(conn, query)
             fused = fuse_rrf_by_parent(vector_hits, fts_hits, rrf_k=RRF_K)
-            # Hydrate more than top_k so the reranker has sufficient candidates
-            candidates = self._hydrate_parents(conn, fused[: max(top_k * 2, 10)])
+            # Hydrate more than top_k so the reranker has sufficient candidates. 30 parents (was 12):
+            # with the local bge-m3 embeddings hit@6 0.967 -> 0.983 on the 60 labelled cases,
+            # for +0.4 s of reranking on CPU.
+            candidates = self._hydrate_parents(conn, fused[: max(top_k * 5, 30)])
 
         return self.reranker.rerank(query=query, documents=candidates, top_k=top_k)
 

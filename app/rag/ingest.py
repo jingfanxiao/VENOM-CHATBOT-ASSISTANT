@@ -7,15 +7,13 @@ from pathlib import Path
 from typing import Literal
 
 import sqlalchemy as sa
-from mistralai.client import Mistral
 from pypdf import PdfReader
 from sqlalchemy import text
 
 from app.config import get_settings
 from app.rag.chunking import ParentChunk, chunk_markdown
+from app.rag.embeddings import EMBEDDING_DIM, embed, embedding_model_id, to_pgvector
 
-EMBEDDING_DIM = 1024
-BATCH_SIZE = 32
 SUPPORTED_EXTENSIONS = {".md", ".pdf"}
 
 
@@ -46,6 +44,8 @@ def init_db(engine: sa.Engine) -> None:
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
         """,
+        # Which embedding model the vectors come from: retrieval refuses another one.
+        "CREATE TABLE IF NOT EXISTS kb_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
         "CREATE INDEX IF NOT EXISTS idx_kb_children_parent_id ON kb_children(parent_id);",
         "CREATE INDEX IF NOT EXISTS idx_kb_children_fts ON kb_children USING GIN(fts_french);",
         """
@@ -88,16 +88,6 @@ def _resolve_chunk_mode(
     return default_mode
 
 
-def _embed_texts(client: Mistral, model: str, texts: list[str]) -> list[list[float]]:
-    """Compute embeddings in batches using the Mistral API."""
-    all_embeddings: list[list[float]] = []
-    for i in range(0, len(texts), BATCH_SIZE):
-        batch = texts[i : i + BATCH_SIZE]
-        response = client.embeddings.create(model=model, inputs=batch)
-        sorted_data = sorted(response.data, key=lambda item: item.index)
-        all_embeddings.extend([item.embedding for item in sorted_data])
-    return all_embeddings
-
 
 def ingest_directory(
     data_dir: Path,
@@ -108,8 +98,9 @@ def ingest_directory(
 ) -> dict[str, int]:
     """Read Markdown and PDF files from data_dir, chunk, embed, and store in Postgres."""
     settings = get_settings()
-    if not settings.mistral_api_key:
+    if settings.embedding_provider == "mistral" and not settings.mistral_api_key:
         raise ValueError("MISTRAL_API_KEY is missing in .env")
+    model_id = embedding_model_id()
 
     engine = sa.create_engine(settings.database_url)
     init_db(engine)
@@ -121,13 +112,19 @@ def ingest_directory(
     if not kb_files:
         raise FileNotFoundError(f"No .md or .pdf files found in {data_dir.resolve()}")
 
-    client = Mistral(api_key=settings.mistral_api_key)
     std_pats = standard_patterns or []
     pc_pats = parent_child_patterns or []
 
     if reset:
         with engine.begin() as conn:
             conn.execute(text("TRUNCATE TABLE kb_children, kb_parents RESTART IDENTITY CASCADE;"))
+            conn.execute(text("INSERT INTO kb_meta (key, value) VALUES ('embedding_model', :m) "
+                              "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"), {"m": model_id})
+    else:
+        with engine.connect() as conn:
+            stored = conn.execute(text("SELECT value FROM kb_meta WHERE key = 'embedding_model'")).scalar()
+        if stored and stored != model_id:
+            raise ValueError(f"the KB was ingested with {stored}, not {model_id}: ingest without --no-reset")
 
     total_parents = 0
     total_children = 0
@@ -150,7 +147,7 @@ def ingest_directory(
         all_child_texts = [
             child.content for parent in parents for child in parent.children
         ]
-        embeddings = _embed_texts(client, settings.mistral_embed_model, all_child_texts)
+        embeddings = embed(all_child_texts)
         emb_cursor = 0
 
         with engine.begin() as conn:
@@ -174,7 +171,7 @@ def ingest_directory(
                 total_parents += 1
 
                 for child in parent.children:
-                    vec_str = "[" + ",".join(f"{v:.8f}" for v in embeddings[emb_cursor]) + "]"
+                    vec_str = to_pgvector(embeddings[emb_cursor])
                     emb_cursor += 1
 
                     conn.execute(
@@ -254,7 +251,7 @@ def main() -> None:
         reset=not args.no_reset,
     )
     print(
-        f"\nIngestion complete: {stats['files']} files | "
+        f"\nIngestion complete ({embedding_model_id()}): {stats['files']} files | "
         f"{stats['parents']} parent chunks | {stats['children']} child chunks"
     )
 

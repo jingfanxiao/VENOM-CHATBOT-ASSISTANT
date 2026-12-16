@@ -3,8 +3,11 @@
 Scoring (rules, French check, judge prompt, verdict mapping) is shared with the
 Dify harness via eval/scoring.py, so results are directly comparable.
 
+Every case runs through the full conversation graph (agent, tools, guards) with the mock
+CRM in-process, so the evaluation measures what a seller gets.
+
 Examples:
-    python -m eval.run_eval                       # P2 scope, with judge
+    python -m eval.run_eval --scope all           # the 89 cases, with judge
     python -m eval.run_eval --ids MT01,MT02,MT03
     python -m eval.run_eval --no-judge --limit 5  # rules only, fast
     python -m eval.run_eval --ids-file eval/smoke_ids.txt          # smoke set, ~2 min
@@ -25,14 +28,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
-import app.nodes.answer_docs as answer_docs_module
-import app.nodes.extract as extract_module
-import app.nodes.rewrite as rewrite_module
-import app.nodes.route as route_module
 from app import usage
+from app.agent.tools import ToolContext
 from app.config import get_settings
-from app.nodes.answer_docs import answer_docs
-from app.nodes.rewrite import contextualize_query
 from eval.judges import CachedJudge, make_judge
 from eval.kb_check import GroundedJudge, make_grounded
 from eval.scoring import (  # re-exported for tests and callers
@@ -86,50 +84,11 @@ def in_p2_scope(case: dict[str, str]) -> bool:
     return category == "docs" or (not category and expected == "repondre")
 
 
-def run_case(case: dict[str, str], top_k: int, max_attempts: int = 3) -> dict[str, Any]:
-    """Replay all turns of a case through contextualize + docs skill."""
-    turns = [t.strip() for t in (case.get("tours") or "").split("||") if t.strip()]
-    wait = 10.0
-    for attempt in range(1, max_attempts + 1):
-        try:
-            history: list[dict[str, str]] = []
-            last_standalone: str | None = None
-            result: dict[str, Any] = {}
-            t0 = time.perf_counter()
-            for turn in turns:
-                rewritten = contextualize_query(
-                    query=turn, history=history, last_standalone_query=last_standalone
-                )
-                result = answer_docs(query=rewritten.standalone_query, top_k=top_k)
-                last_standalone = rewritten.standalone_query
-                history.append({"role": "user", "content": turn})
-                history.append({"role": "assistant", "content": result["answer"]})
-            return {
-                "turns": turns,
-                "answer": result.get("answer", ""),
-                "answerable": result.get("answerable"),
-                "status": result.get("status", ""),
-                "gate_reason": result.get("gate_reason", ""),
-                "evidence_ok": len(result.get("evidence", [])),
-                "quotes_total": result.get("quotes_total", 0),
-                "retrieved_docs": result.get("retrieved_docs", []),
-                "standalone_query": last_standalone,
-                "latency_s": round(time.perf_counter() - t0, 2),
-            }
-        except Exception as exc:  # rate limits or transient API errors
-            if attempt == max_attempts:
-                return {"turns": turns, "answer": "", "error": str(exc)[:300], "retrieved_docs": [], "latency_s": 0}
-            print(f"    retry in {wait:.0f}s after error: {str(exc)[:120]}")
-            time.sleep(wait)
-            wait *= 2
-    raise AssertionError("unreachable")
-
-
 UNANSWERABLE_IDS = Path("eval/unanswerable_ids.txt")
 
 
 class GraphRunner:
-    """Full conversation graph per case: guard, router, policy, skills, mock CRM in-process.
+    """Full conversation graph per case: guards, agent and tools, mock CRM in-process.
 
     The mock CRM is reseeded and served through FastAPI's TestClient (no server to start);
     each case gets the token of its test-set user (column user_name, default test_actif).
@@ -164,17 +123,21 @@ class GraphRunner:
         state: dict[str, Any] = {}
         for turn in turns:
             state = chat(self.graph, conversation, turn, user, crm_token=token)
+        tools = [c["tool"] for c in state.get("tool_calls") or []]
         return {
             "turns": turns,
             "answer": state.get("answer", ""),
             "answerable": state.get("answer_status") in ("answered", "partial"),
             "status": state.get("answer_status", ""),
-            "gate_reason": (state.get("decision") or {}).get("reason", ""),
+            "gate_reason": " ".join(state.get("agent_flags") or [])[:200],
             "evidence_ok": len(state.get("evidence") or []),
             "quotes_total": 0,
             "retrieved_docs": state.get("retrieved_docs") or [],
-            "standalone_query": state.get("standalone_query"),
-            "route": (state.get("decision") or {}).get("target", ""),
+            "crm": [c["crm"] for c in state.get("tool_calls") or [] if c.get("crm")],
+            "standalone_query": " | ".join(c["args"].get("query", "") for c in state.get("tool_calls") or []
+                                           if c["tool"] == "search_kb"),
+            "route": "agent" + "".join(f" · {t}" for t in dict.fromkeys(tools)),
+            "offer": (state.get("escalation") or {}).get("reason", ""),
             "latency_s": round(time.perf_counter() - t0, 2),
         }
 
@@ -201,14 +164,16 @@ def run_config(top_k: int, csv_path: Path) -> dict[str, Any]:
     prompts = Path("app/prompts")
     return {
         "git": _git_revision(),
-        "top_k": top_k,
+        "top_k_judge_check": top_k,
+        "agent_search_top_k": ToolContext.__dataclass_fields__["top_k"].default,
         "reranker": settings.reranker_provider,
         "rerank_model": settings.dashscope_rerank_model if settings.reranker_provider == "dashscope" else settings.reranker_model,
         "answer_model": settings.mistral_model_main,
         "answer_temperature": settings.answer_temperature,
         "answer_min_rerank_score": settings.answer_min_rerank_score,
-        "rewrite_model": settings.mistral_model_fast,
-        "prompt_sha": {name: _sha(prompts / name) for name in ("docs.txt", "rewrite.txt")},
+        "fallback_model": settings.mistral_model_fast,
+        "prompt_sha": {name: _sha(prompts / name) for name in ("agent.txt",)},
+        "policy_sha": _sha(Path("config/policy.yaml")),
         "judge_prompt_sha": _sha(Path("eval/judge_prompt.txt")),
         "testset_sha": _sha(csv_path),
     }
@@ -291,7 +256,7 @@ def evaluate_case(
     judge_fn: Any = None,
 ) -> dict[str, Any]:
     """Run one case end to end and score it (rules, judge, retrieval)."""
-    res = run_case(case, top_k=top_k) if _graph_runner is None else _run_graph_case(case)
+    res = _run_graph_case(case)
     answer = res["answer"]
     problems = rule_problems(answer, case)
     if res.get("error"):
@@ -299,7 +264,8 @@ def evaluate_case(
 
     judgment = None
     if judge_fn and answer.strip():
-        judgment = judge_fn(case, res["turns"], answer)
+        crm = {"crm": res.get("crm", [])} if isinstance(judge_fn, GroundedJudge) else {}
+        judgment = judge_fn(case, res["turns"], answer, **crm)
 
     docs = res["retrieved_docs"]
     files = [d["source_file"] for d in docs]
@@ -327,7 +293,8 @@ def evaluate_case(
         "statut": res.get("status", ""),
         "motif_gate": res.get("gate_reason", ""),
         "preuves": f"{res.get('evidence_ok', 0)}/{res.get('quotes_total', 0)}",
-        "route": res.get("route", "docs_skill"),
+        "route": res.get("route", ""),
+        "offre_transfert": res.get("offer", ""),
         "latency_s": res["latency_s"],
         "question": case.get("tours", ""),
         "standalone_query": res.get("standalone_query") or "",
@@ -349,7 +316,6 @@ def run_eval(
     judge_votes: int | None = None,
     workers: int = 6,
     use_cache: bool = True,
-    graph: bool = False,
     kb_check: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     cases = load_cases(csv_path)
@@ -372,15 +338,13 @@ def run_eval(
     usage.install().reset()
 
     global _graph_runner
-    _graph_runner = GraphRunner() if graph else None
-    if graph:
-        route_module._get_client()
-        extract_module._get_client()
-
+    _graph_runner = GraphRunner()
     # Create shared clients once, before threads race to initialise them.
-    answer_docs_module._get_retriever()
-    answer_docs_module._get_client()
-    rewrite_module._get_client()
+    import app.agent.tools as tools_module
+    import app.nodes.agent as agent_module
+
+    tools_module.get_retriever()
+    agent_module._get_client()
 
     def evaluate(case: dict[str, str]) -> dict[str, Any]:
         if pause_s:
@@ -437,9 +401,8 @@ def main() -> None:
     parser.add_argument("--top-k", type=int, default=8)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--ids", default="", help="Comma-separated case ids, e.g. MT01,MT02.")
-    parser.add_argument("--scope", choices=["p2", "all"], default="p2")
-    parser.add_argument("--graph", action="store_true",
-                        help="Run each case through the full graph (router, policy, data/access skills, mock CRM).")
+    parser.add_argument("--scope", choices=["p2", "all"], default="all")
+    parser.add_argument("--graph", action="store_true", help="Kept for old commands: every run uses the graph.")
     parser.add_argument("--no-judge", action="store_true")
     parser.add_argument("--judge", choices=["mistral", "claude"], default=None,
                         help="Judge backend (default: JUDGE_PROVIDER in .env, else mistral).")
@@ -480,7 +443,6 @@ def main() -> None:
         workers=args.workers,
         use_cache=not args.no_cache,
         kb_check=not args.no_kb_check,
-        graph=args.graph,
     )
 
     run_id = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -497,7 +459,7 @@ def main() -> None:
         "judge": None if args.no_judge else make_judge(args.judge, votes=args.votes)[1]
         + ("" if args.no_kb_check else "+kb_check"),
         "selection": {"scope": args.scope, "ids": sorted(ids) if ids else None, "limit": args.limit,
-                      "mode": "graph" if args.graph else "docs_skill"},
+                      "mode": "agent"},
         **run_config(args.top_k, args.csv),
         **summary,
     }

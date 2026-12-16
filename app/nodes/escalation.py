@@ -1,12 +1,13 @@
-"""Hand-over to the back-office (P7).
+"""Hand-over to the back-office.
 
-    ... skill ─► escalation_check ─► output_guard ─┬─► END                    (no offer)
-                                                    └─► escalation_offer        interrupt(): waits for the seller
-                                                              ├─► create_ticket       confirmed
-                                                              └─► escalation_declined  declined
+    agent ─► escalation_check ─► output_guard ─┬─► END                    (no offer)
+                                                └─► escalation_offer        interrupt(): waits for the seller
+                                                          ├─► create_ticket       confirmed
+                                                          └─► escalation_declined  declined
 
-The offer is always confirmed by the seller (no ticket without a yes). escalation_check is
-deterministic; the only LLM call is the ticket summary. escalation_offer only calls
+An offer comes from code (compliance and write orders found in the message: always) or from
+the agent (required "handover" field of its answer), filtered by the role and policy in escalation_check. It is
+always confirmed by the seller: no ticket without a yes. escalation_offer only calls
 interrupt(): LangGraph runs a node again from the start on resume, so it has no side effect.
 """
 
@@ -19,23 +20,23 @@ from langgraph.types import interrupt
 
 from app.escalation import store as store_module
 from app.escalation import summary as summary_module
+from app.escalation.redact import redact
 from app.escalation.store import NewTicket
+from app.nodes.guard import claims_transfer
 from app.policy import escalation_reason, fixed_reply
 
 logger = logging.getLogger(__name__)
 
 
-def escalate_node(state: dict[str, Any]) -> dict[str, Any]:
-    """Compliance, explicit request, complaint: no business answer, only the offer."""
-    return {"answer": "", "answer_status": "escalation"}
-
-
 def escalation_check_node(state: dict[str, Any]) -> dict[str, Any]:
     role = (state.get("user") or {}).get("role", "salesman")
-    reason = escalation_reason(state.get("decision") or {}, state.get("answer_status", ""), role)
+    proposal = state.get("handover") or {}
+    forced = (state.get("guard") or {}).get("forced_handover")
+    proposed = proposal.get("reason")
+    if not proposed and claims_transfer(state.get("answer") or ""):
+        proposed = "wants_human"  # the reply says it passes the request on: offer it for real
+    reason = escalation_reason(forced, proposed, role)
     if reason is None:
-        if state.get("answer_status") == "escalation":  # role cannot escalate
-            return {"answer": fixed_reply("escalation_failed"), "answer_status": "fixed"}
         return {}
     previous = [m["content"] for m in state.get("messages") or [] if m.get("role") == "assistant"]
     docs = state.get("retrieved_docs") or []
@@ -44,7 +45,8 @@ def escalation_check_node(state: dict[str, Any]) -> dict[str, Any]:
         "reason": reason,
         "text": fixed_reply(f"escalation_offer_{reason}"),
         "status": "offered",
-        "question": state.get("standalone_query") or state.get("query", ""),
+        "question": proposal.get("question") or state.get("query", ""),
+        "seller_message": state.get("query", ""),  # as written; the BO reads it next to the AI's version
         # what the assistant already told the seller (the answer they found unhelpful)
         "ai_attempt": previous[-1] if reason == "dissatisfied" and previous else None,
         "sources": list(dict.fromkeys(d["source_file"].split("/")[-1] for d in docs))[:3],
@@ -90,6 +92,7 @@ def create_ticket_node(state: dict[str, Any]) -> dict[str, Any]:
             user_login=user.get("login", ""),
             role=user.get("role", ""),
             reason=offer["reason"],
+            seller_message=redact(offer.get("seller_message") or ""),
             question=summary.question,
             ai_summary=summary.summary,
             ai_attempt=offer.get("ai_attempt"),

@@ -127,11 +127,16 @@ class KBChecker:
                     extra.append(text)
         return extra
 
-    def check(self, case: dict[str, str], questions: list[str], answer: str) -> dict[str, Any]:
+    def check(self, case: dict[str, str], questions: list[str], answer: str,
+              crm: tuple[str, ...] | list[str] = ()) -> dict[str, Any]:
         """First pass with the question and answer passages. A claim found unsupported is
         searched again on its own: a long answer used as one query can miss the passage
-        of a single detail. The second pass sees both sets of passages."""
-        passages = self.passages(questions, answer)
+        of a single detail. The second pass sees both sets of passages.
+
+        ``crm``: what the CRM tools returned to the assistant in this case (the seller's own
+        sales or account status); given as passages, so these details count as supported."""
+        passages = [f"Données CRM du vendeur (outil de l'assistant) :\n{text}" for text in crm]
+        passages += self.passages(questions, answer)
         result = self._check_once(case, questions, answer, passages)
         unsupported = [c["affirmation"] for c in result["claims"] if c["statut"] == "non_soutenu"]
         if result["classe"] == "invention_reelle" and unsupported:
@@ -200,7 +205,8 @@ class GroundedJudge:
         self.rescued = self.confirmed = 0
         self.lock = threading.Lock()
 
-    def __call__(self, case: dict[str, str], questions: list[str], answer: str) -> dict[str, Any]:
+    def __call__(self, case: dict[str, str], questions: list[str], answer: str,
+                 crm: tuple[str, ...] | list[str] = ()) -> dict[str, Any]:
         judgment = dict(self.judge_fn(case, questions, answer))
         judgment["invente_reference"] = judgment.get("invente", False)
         judgment["verif_base"] = ""
@@ -213,7 +219,7 @@ class GroundedJudge:
             judgment["verif_base"] = "donnees_crm"
             judgment["invente"] = False
             return judgment
-        result = self.checker.check(case, questions, answer)
+        result = self.checker.check(case, questions, answer, crm=crm)
         judgment["verif_base"] = result["classe"]
         unsupported = [c["affirmation"] for c in result["claims"] if c["statut"] == "non_soutenu"]
         judgment["non_soutenu"] = " | ".join(unsupported)

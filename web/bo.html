@@ -32,6 +32,9 @@
   .msg.user { background: var(--brand-soft); }
   .msg.assistant { background: var(--bg); }
   .msg b { display: block; font-size: 12px; color: var(--muted); }
+  .card h3 + .quote, .quote + h3 { margin-top: 0; }
+  .quote { border-left: 3px solid var(--line); padding: 4px 10px; margin-bottom: 12px; font-style: italic; white-space: pre-wrap; }
+  button.link { background: none; border: 0; color: var(--brand, #0b5cad); cursor: pointer; padding: 6px 0; font: inherit; text-decoration: underline; }
   textarea { width: 100%; height: 90px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
   .empty { color: var(--muted); padding: 24px; }
   ul.plain { margin: 0; padding-left: 18px; }
@@ -98,18 +101,20 @@ async function loadList() {
   }
 }
 
-async function openTicket(ref) {
+async function openTicket(ref, full = false) {
   current = ref;
   document.querySelectorAll(".row").forEach((r) => r.classList.toggle("on", r.querySelector(".ref").textContent === ref));
   const detail = document.getElementById("detail");
   let t;
-  try { t = await api("/bo/api/tickets/" + encodeURIComponent(ref)); }
+  try { t = await api("/bo/api/tickets/" + encodeURIComponent(ref) + (full ? "?full=true" : "")); }
   catch { detail.replaceChildren(el("div", "empty", "Ticket introuvable.")); return; }
 
   const head = el("div", "card");
   head.append(el("div", "ref", `${t.ref} · ${t.status}`),
               el("div", "small", `${t.user_login} (${t.role}) · ${when(t.created_at)} · ${REASONS[t.reason] || t.reason}`));
-  const question = el("div", "card"); question.append(el("h3", null, "Question"), el("div", null, t.question));
+  const question = el("div", "card");
+  if (t.seller_message) question.append(el("h3", null, "Message du vendeur"), el("div", "quote", t.seller_message));
+  question.append(el("h3", null, "Demande (reformulée par l'IA)"), el("div", null, t.question));
   const summary = el("div", "card"); summary.append(el("h3", null, "Résumé (IA)"), el("div", null, t.ai_summary));
   const cards = [head, question, summary];
   if (t.ai_attempt) {
@@ -120,11 +125,20 @@ async function openTicket(ref) {
     const sources = el("div", "card"); sources.append(el("h3", null, "Documents consultés"), el("div", "small", t.sources.join(" · ")));
     cards.push(sources);
   }
-  const conv = el("details", "card");
-  conv.append(el("summary", null, `Conversation complète (${t.conversation.length} messages)`));
+  // Open by default: the turns before the hand-over are what the BO needs to understand the question.
+  const conv = el("details", "card"); conv.open = true;
+  const partial = t.conversation.length < t.conversation_total;
+  conv.append(el("summary", null, partial
+    ? `Conversation avant le transfert (${t.conversation.length} sur ${t.conversation_total} messages)`
+    : `Conversation complète (${t.conversation_total} messages)`));
   for (const m of t.conversation) {
     const msg = el("div", "msg " + m.role); msg.append(el("b", null, m.role === "user" ? "Vendeur" : "Assistant"), el("span", null, m.content));
     conv.appendChild(msg);
+  }
+  if (partial) {
+    const more = el("button", "link", "Afficher toute la conversation");
+    more.addEventListener("click", () => openTicket(ref, true));
+    conv.appendChild(more);
   }
   cards.push(conv);
   const notif = el("div", "card"); notif.appendChild(el("h3", null, "Notifications"));

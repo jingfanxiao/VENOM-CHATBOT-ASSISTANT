@@ -1,22 +1,29 @@
-"""Deterministic policy layer: config/policy.yaml + the decision table.
+"""Deterministic policy layer: config/policy.yaml and the red lines enforced in code.
 
-The router (an LLM) only *describes* the message. Every decision with a business or
-compliance consequence (out of scope, commission amounts, write actions, role
-permissions, hand-over to a human) is taken here, in plain code that is unit tested.
+The agent (an LLM) reads the conversation and words the answer. What must not depend on a
+prompt is decided here, in plain tested code:
+- turn constraints: commission questions, write orders, compliance cases and other suppliers
+  found in the seller's message, given to the agent as a note it must follow (a question about
+  another supplier only gets a fixed reply, no model call);
+- forced hand-over offers (compliance, write orders), whatever the agent answers;
+- whether a hand-over may be offered at all (role permission, allowed reasons).
+The other guarantees live in the tools (read-only, token from code) and the output guard.
 """
 
 import re
 import unicodedata
-from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from app.state import RouteResult
-
 POLICY_PATH = Path(__file__).resolve().parent.parent / "config" / "policy.yaml"
+
+IMPERATIVE_ENDINGS = ("e", "ez")  # modifie, annulez; not the infinitive "valider" of a question
+NOUN_ENDINGS = ("ation", "ement", "ion")  # réactivation, annulation: a topic, not an order
+INFINITIVE_ENDINGS = ("er", "ir", "re")  # "peux-tu annuler"
+OBJECT_PRONOUNS = {"me", "m", "moi", "nous", "le", "la", "les", "l", "lui", "leur", "y", "en", "bien", "stp", "svp"}
 
 
 @lru_cache
@@ -30,199 +37,128 @@ def fold(text: str) -> str:
     return "".join(ch for ch in text if not unicodedata.combining(ch))
 
 
-def _has_word(folded_text: str, folded_term: str) -> bool:
-    return re.search(rf"(?<![a-z0-9]){re.escape(folded_term)}(?![a-z0-9])", folded_text) is not None
+def _folded_words(text: str) -> str:
+    return " ".join(re.findall(r"[a-z]+", fold(text)))
 
 
-def suppliers_mentioned(text: str, policy: dict[str, Any] | None = None) -> tuple[list[str], list[str]]:
-    """(in-scope suppliers, out-of-scope suppliers) named in the text."""
-    policy = policy or load_policy()
-    folded = fold(text)
-    inside = [s for s in policy["suppliers_in_scope"] if _has_word(folded, fold(s))]
-    outside = [
-        name
-        for name, variants in policy["suppliers_out_of_scope"].items()
-        if any(_has_word(folded, fold(v)) for v in variants)
-    ]
-    return inside, outside
+def _any_phrase(text: str, phrases: list[str]) -> bool:
+    folded = _folded_words(text)
+    return any(re.search(rf"\b{re.escape(p)}\b", folded) for p in phrases)
 
 
 def compliance_keywords_found(text: str, policy: dict[str, Any] | None = None) -> list[str]:
-    """Words that hand a message over on their own (topics need the router's agreement)."""
     policy = policy or load_policy()
     folded = fold(text)
     return [k for k in policy["escalation"]["compliance_keywords"] if fold(k) in folded]
 
 
-def is_thanks(text: str, policy: dict[str, Any] | None = None) -> bool:
+def names_compensation(text: str, policy: dict[str, Any] | None = None) -> bool:
     policy = policy or load_policy()
-    folded = " ".join(re.findall(r"[a-z]+", fold(text)))
-    return any(re.search(rf"\b{re.escape(w)}\b", folded) for w in policy["smalltalk_thanks_words"])
+    return _any_phrase(text, policy["compensation_terms"])
 
 
 def asks_what_to_do(text: str, policy: dict[str, Any] | None = None) -> bool:
     policy = policy or load_policy()
-    folded = " ".join(re.findall(r"[a-z]+", fold(text)))
-    return any(re.search(rf"\b{re.escape(m)}\b", folded) for m in policy["procedure_question_markers"])
+    return _any_phrase(text, policy["procedure_question_markers"])
 
 
-def names_compensation(text: str, policy: dict[str, Any] | None = None) -> bool:
-    policy = policy or load_policy()
-    folded = " ".join(re.findall(r"[a-z]+", fold(text)))
-    return any(re.search(rf"\b{re.escape(w)}\b", folded) for w in policy["compensation_terms"])
-
-
-def is_greeting(text: str, policy: dict[str, Any] | None = None) -> bool:
-    """Only greeting words ("bonjour", "salut, ça va ?"): a short hello is enough."""
-    policy = policy or load_policy()
-    words = re.findall(r"[a-z]+", fold(text))
-    allowed = set(policy["smalltalk_greeting_words"])
-    return bool(words) and all(w in allowed for w in words)
-
-
-IMPERATIVE_ENDINGS = ("e", "ez")  # modifie, annulez; not the infinitive "valider" of a question
+def _is_operation(word: str, endings: tuple[str, ...], policy: dict[str, Any]) -> bool:
+    return (word.endswith(endings) and not word.endswith(NOUN_ENDINGS)
+            and any(word.startswith(verb) for verb in policy["action_verbs"]))
 
 
 def starts_with_order(text: str, policy: dict[str, Any] | None = None) -> bool:
-    """The message opens with an operation verb in the imperative: "Supprime le doublon..."."""
+    """The message is an order to change something.
+
+    An operation verb in the imperative opens it ("Supprime le doublon..."), or a request to
+    the assistant does ("Peux-tu annuler ma vente ?", "Pouvez-vous me réactiver ?"). "Comment
+    puis-je annuler ?" asks for a procedure and is no order.
+    """
     policy = policy or load_policy()
     words = re.findall(r"[a-z]+", fold(text))
     if not words:
         return False
-    first = words[0]
-    return (first.endswith(IMPERATIVE_ENDINGS) and not first.endswith(NOUN_ENDINGS)
-            and any(first.startswith(verb) for verb in policy["action_verbs"]))
+    if _is_operation(words[0], IMPERATIVE_ENDINGS, policy):
+        return True
+    joined = " ".join(words)
+    for opener in policy.get("request_openers", []):
+        if joined.startswith(opener + " "):
+            rest = [w for w in words[len(opener.split()):] if w not in OBJECT_PRONOUNS]
+            return bool(rest) and _is_operation(rest[0], INFINITIVE_ENDINGS, policy)
+    return False
 
 
-NOUN_ENDINGS = ("ation", "ement", "ion")  # réactivation, annulation, changement: a topic, not an order
-
-
-def has_action_verb(text: str, policy: dict[str, Any] | None = None) -> bool:
-    """An operation verb (folded, prefix match), not its noun: "réactive mon compte" yes,
-    "le rôle du back-office dans une réactivation" no."""
+def other_suppliers(text: str, policy: dict[str, Any] | None = None) -> list[str]:
+    """Suppliers other than ENGIE named in the message: ["PLENITUDE"]."""
     policy = policy or load_policy()
-    words = re.findall(r"[a-z]+", fold(text))
-    return any(word.startswith(verb) and not word.endswith(NOUN_ENDINGS)
-               for word in words for verb in policy["action_verbs"])
+    return [name for name, variants in policy.get("suppliers_out_of_scope", {}).items()
+            if _any_phrase(text, variants)]
 
 
-def is_procedure_question(text: str, policy: dict[str, Any] | None = None) -> bool:
-    """Words that make an account question a procedure (docs), not an account check."""
+NAME = r"[A-ZÀ-Ý][a-zà-ÿ]+(?:-[A-ZÀ-Ý][a-zà-ÿ]+)?\s+[A-ZÀ-Ý][a-zà-ÿ]+"
+OTHER_SELLER = re.compile(
+    rf"\b(?:ventes?|chiffres?|r[ée]sultats?|contrats?|statistiques?)\b[^?.]{{0,40}}?\b(?:de|d'|du vendeur|a fait|pour)\s+{NAME}"
+    rf"|\b(?:a fait|fait par|signées? par|réalisées? par)\s+{NAME}"
+    rf"|\b{NAME}\s+a\s+(?:fait|vendu|signé)\b")
+
+
+NOT_A_NAME = {"janvier", "fevrier", "mars", "avril", "mai", "juin", "juillet", "aout", "septembre", "octobre",
+              "novembre", "decembre", "engie", "venom", "partner", "welcome", "statut", "elec", "gaz", "dual"}
+
+
+def asks_about_other_seller(text: str) -> bool:
+    """Sales of a named person: "Combien de ventes a fait Lucas Martin ?" (capitalised name)."""
+    for match in OTHER_SELLER.finditer(text):
+        name = re.findall(r"[a-z]+", fold(match.group(0)))[-2:]
+        if not NOT_A_NAME & set(name):
+            return True
+    return False
+
+
+def names_engie(text: str) -> bool:
+    return bool(re.search(r"\bengie\b", fold(text)))
+
+
+def turn_rules(text: str, policy: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Red lines found in the seller's message: constraints for the agent, forced offer."""
     policy = policy or load_policy()
-    folded = fold(text)
-    return any(re.search(rf"(?<![a-z]){re.escape(w)}", folded) for w in policy["acces_procedure_words"])
+    constraints: list[str] = []
+    forced: str | None = None
+    if compliance_keywords_found(text, policy):
+        constraints.append("compliance")
+        forced = "compliance"
+    if names_compensation(text, policy):
+        constraints.append("compensation")
+    if starts_with_order(text, policy) and not asks_what_to_do(text, policy):
+        constraints.append("action")
+        forced = forced or "action"
+    if asks_about_other_seller(text):
+        constraints.append("other_seller")  # kept for a salesman only (agent node)
+    suppliers = other_suppliers(text, policy)
+    if suppliers and names_engie(text):
+        constraints.append("other_supplier")
+    rules: dict[str, Any] = {"constraints": constraints, "forced_handover": forced}
+    if suppliers and not names_engie(text):
+        rules["out_of_scope"] = suppliers
+    return rules
+
+
+def escalation_reason(forced: str | None, proposed: str | None, role: str,
+                      policy: dict[str, Any] | None = None) -> str | None:
+    """Why a hand-over is offered after this turn, or None.
+
+    A forced reason (code) wins over the agent's proposal; both need the role's permission
+    and a reason listed in ``offer_on``.
+    """
+    policy = policy or load_policy()
+    perms = policy["role_permissions"].get(role, policy["role_permissions"]["salesman"])
+    if not perms.get("escalate", False):
+        return None
+    reason = forced or proposed
+    return reason if reason in policy["escalation"]["offer_on"] else None
 
 
 def fixed_reply(key: str, **values: str) -> str:
     template = load_policy()["fixed_replies"][key]
     # Collapse spaces inside each line; keep the line breaks of literal (|) blocks.
     return "\n".join(" ".join(line.split()) for line in template.splitlines()).format(**values)
-
-
-@dataclass
-class Decision:
-    """Where the turn goes next. ``target`` is a graph node name."""
-
-    target: str  # docs_skill | data_skill | acces_skill | fixed_reply | escalate
-    reply_key: str | None = None  # for fixed_reply / escalate
-    reply_values: dict[str, str] = field(default_factory=dict)
-    reason: str = ""
-
-    def as_dict(self) -> dict[str, Any]:
-        return {"target": self.target, "reply_key": self.reply_key,
-                "reply_values": self.reply_values, "reason": self.reason}
-
-
-def decide(route: RouteResult, text: str, role: str, policy: dict[str, Any] | None = None,
-           has_history: bool = False) -> Decision:
-    """The decision table. Order matters: the first matching rule wins.
-
-    ``text`` is the standalone question; deterministic signals computed from it are
-    combined with the router's flags so that a router mistake cannot open a gate
-    that the rules keep closed (e.g. a named out-of-scope supplier).
-    """
-    policy = policy or load_policy()
-    perms = policy["role_permissions"].get(role, policy["role_permissions"]["salesman"])
-    inside, outside = suppliers_mentioned(text, policy)
-    compliance = compliance_keywords_found(text, policy)
-
-    # 1. Compliance risk or explicit request for a person: a human handles it.
-    if compliance or route.compliance_risk:
-        return Decision("escalate", "escalation_offer", reason=f"compliance:{','.join(compliance) or 'router'}")
-    # A complaint about the previous answer: offer a person rather than answer again.
-    # Only with a previous answer: on a first message, "ça ne marche pas" describes a problem.
-    # Before wants_human: "ça ne m'aide pas, passe-moi quelqu'un" is first a failed answer.
-    if route.dissatisfied and has_history:
-        return Decision("escalate", "escalation_offer", reason="dissatisfied")
-    if route.wants_human:
-        return Decision("escalate", "escalation_offer", reason="wants_human")
-
-    # Greetings, thanks, "who are you": a fixed reply, no knowledge-base search (nothing to find).
-    if route.intent == "smalltalk":
-        if is_thanks(text, policy):
-            key = "smalltalk_thanks"
-        elif is_greeting(text, policy):
-            key = "smalltalk_greeting"
-        else:
-            key = "assistant_about"  # who are you, what can you do
-        return Decision("fixed_reply", key, reason="smalltalk")
-
-    # 2. Never give commission amounts or the pay scale.
-    if route.asks_compensation or names_compensation(text, policy):
-        return Decision("fixed_reply", "compensation", reason="compensation")
-
-    # 3. Write actions are never executed (the CRM API is read-only). The router must be
-    #    backed by an operation verb, otherwise the question goes to the knowledge base.
-    # An imperative operation verb at the start is an order even if the router says otherwise
-    # (it wavers on "Modifie l'adresse e-mail de mon client...").
-    ordered = route.intent == "action" and has_action_verb(text, policy)
-    if (ordered or starts_with_order(text, policy)) and not asks_what_to_do(text, policy):
-        return Decision("fixed_reply", "action_refused", reason="write_action")
-
-    # 4. Other suppliers: only when ENGIE is not also named (FAQ03 names both).
-    if outside and not inside:
-        return Decision("fixed_reply", "out_of_scope", {"supplier": " / ".join(outside)}, reason="supplier")
-    if route.intent == "out_of_scope":
-        # Another supplier: work-related, the manager or the back-office may know.
-        # Anything else (sport, other AI tools...): steer back to work, nobody to refer to.
-        if route.supplier and route.supplier.upper() != "ENGIE":
-            return Decision("fixed_reply", "out_of_scope", {"supplier": route.supplier}, reason="router_out_of_scope")
-        return Decision("fixed_reply", "off_topic", reason="off_topic")
-
-    # 5. Role permissions on CRM data.
-    if route.intent == "data":
-        if perms["data"] == "none":
-            return Decision("fixed_reply", "no_data_access", reason=f"role:{role}")
-        if perms["data"] == "self" and route.mentions_other_seller:
-            return Decision("fixed_reply", "own_data_only", reason="other_seller")
-        return Decision("data_skill", reason="data")
-    if route.intent == "acces" and not is_procedure_question(text, policy):
-        if not perms["access"]:
-            return Decision("fixed_reply", "no_access_check", reason=f"role:{role}")
-        return Decision("acces_skill", reason="acces")
-
-    # 6. Everything else is a knowledge-base question (the docs skill has its own gate).
-    return Decision("docs_skill", reason="docs")
-
-
-def escalation_reason(decision: dict[str, Any], answer_status: str, role: str,
-                      policy: dict[str, Any] | None = None) -> str | None:
-    """Why the assistant offers a hand-over after this turn, or None.
-
-    Deterministic, from what the turn already decided: the router flags (through the
-    policy decision), a refused write action, or a knowledge-base question without answer.
-    """
-    policy = policy or load_policy()
-    perms = policy["role_permissions"].get(role, policy["role_permissions"]["salesman"])
-    if not perms.get("escalate", False):
-        return None
-    reason = decision.get("reason", "")
-    if decision.get("target") == "escalate":
-        found = "compliance" if reason.startswith("compliance") else reason
-    elif decision.get("reply_key") == "action_refused":
-        found = "action"
-    elif answer_status == "unanswerable":
-        found = "unanswerable"
-    else:
-        return None
-    return found if found in policy["escalation"]["offer_on"] else None

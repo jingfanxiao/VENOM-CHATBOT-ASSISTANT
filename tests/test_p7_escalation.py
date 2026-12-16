@@ -10,11 +10,10 @@ from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
+import app.agent.tools as tools_module
 import app.escalation.store as store_module
 import app.escalation.summary as summary_module
-import app.nodes.answer_docs as answer_docs_module
-import app.nodes.rewrite as rewrite_module
-import app.nodes.route as route_module
+import app.nodes.agent as agent_module
 from app.api.main import app
 from app.config import get_settings
 from app.escalation.notifier import bo_email
@@ -23,43 +22,12 @@ from app.escalation.redact import MASK, redact
 from app.escalation.store import NewTicket, TicketStore
 from app.escalation.summary import TicketSummary
 from app.graph import build_graph
-from app.nodes.rewrite import RewriteResult
-from app.nodes.route import router_input
-from app.policy import decide, escalation_reason, fixed_reply
-from app.state import ChatContext, RouteResult
+from app.policy import fixed_reply
+from app.state import ChatContext
 from mock_crm.auth import issue_token
+from tests.fakes import RETRACTATION, FakeLLM, FakeRetriever, final, tool
 
-# ---------------------------------------------------------------- decision rules
-
-
-@pytest.mark.parametrize(
-    ("decision", "status", "role", "expected"),
-    [
-        ({"target": "docs_skill"}, "unanswerable", "salesman", "unanswerable"),
-        ({"target": "docs_skill"}, "answered", "salesman", None),
-        ({"target": "docs_skill"}, "partial", "salesman", None),
-        ({"target": "fixed_reply", "reply_key": "action_refused"}, "fixed", "salesman", "action"),
-        ({"target": "fixed_reply", "reply_key": "compensation"}, "fixed", "salesman", None),
-        ({"target": "escalate", "reason": "compliance:plainte"}, "escalation", "manager", "compliance"),
-        ({"target": "escalate", "reason": "wants_human"}, "escalation", "call", "wants_human"),
-        ({"target": "escalate", "reason": "dissatisfied"}, "escalation", "salesman", "dissatisfied"),
-        ({"target": "docs_skill"}, "unanswerable", "backoffice", None),  # staff cannot escalate
-    ],
-)
-def test_escalation_reason(decision: dict, status: str, role: str, expected: str | None) -> None:
-    assert escalation_reason(decision, status, role) == expected
-
-
-def test_dissatisfied_needs_a_previous_answer() -> None:
-    route = RouteResult(dissatisfied=True)
-    assert decide(route, "ça ne marche pas", "salesman", has_history=False).target == "docs_skill"
-    assert decide(route, "ça ne répond pas à ma question", "salesman", has_history=True).reason == "dissatisfied"
-
-
-def test_router_reads_the_message_as_written_and_the_rewritten_question() -> None:
-    assert router_input("Quel délai ?", "Quel délai ?") == "Quel délai ?"
-    text = router_input("ça ne répond pas", "Quel est le délai de rétractation ?")
-    assert "Message du vendeur : ça ne répond pas" in text and "Question reformulée : Quel est le délai" in text
+# ---------------------------------------------------------------- redaction and email
 
 
 def test_redact_removes_customer_contact_data_and_keeps_contract_refs() -> None:
@@ -104,27 +72,44 @@ class FakeStore:
         return self.tickets.get(ref)
 
 
+ANSWER = "Le délai de rétractation est de 14 jours."
+NOT_FOUND = "Je n'ai pas trouvé cette information dans la base de connaissances."
+
+
 @pytest.fixture
 def fakes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """LLM nodes and the ticket store replaced; the router's answer is set per test."""
-    state: dict[str, Any] = {"route": RouteResult(intent="docs"), "docs_status": "answered"}
-    monkeypatch.setattr(route_module, "classify", lambda text, client=None: state["route"])
-    monkeypatch.setattr(rewrite_module, "contextualize_query", lambda query, history=None, last_standalone_query=None:
-                        RewriteResult(standalone_query=query))
+    """The agent's model, the retriever and the ticket store replaced.
 
-    def docs(query: str, top_k: int = 8) -> dict[str, Any]:
-        if state["docs_status"] == "unanswerable":
-            return {"answer": "Je ne dispose pas de cette information.", "status": "unanswerable", "evidence": [],
-                    "retrieved_docs": [{"source_file": "parent-child/Support.md"}]}
-        return {"answer": "Le délai est de 14 jours.", "status": "answered",
-                "evidence": [{"doc": 1, "quote": "14 jours"}], "retrieved_docs": [{"source_file": "kb/Retractation.md"}]}
+    fakes["mode"] sets what the agent does next: "answered" (search, then answer),
+    "unanswerable" / "dissatisfied" / "wants_human" (hand-over field set), "plain" (one sentence).
+    """
+    state: dict[str, Any] = {"mode": "answered"}
 
-    monkeypatch.setattr(answer_docs_module, "answer_docs", docs)
+    def agent(request: dict[str, Any]) -> dict[str, Any]:
+        used_tools = any(m.get("role") == "tool" for m in request["messages"])
+        last = next(m["content"] for m in reversed(request["messages"]) if m.get("role") == "user")
+        mode = state["mode"]
+        if mode == "answered":
+            if used_tools:
+                return final(ANSWER, claims=[{"source": "K1", "quote": "délai de rétractation de 14 jours calendaires"}])
+            return tool("search_kb", query=last)
+        if mode == "plain":
+            return final("Cette situation doit être traitée par le back-office.", "other")
+        if mode == "unanswerable":
+            if used_tools:
+                return final(NOT_FOUND, "unanswerable", handover="unanswerable")
+            return tool("search_kb", query=last)
+        return final("Je comprends.", "other", handover=mode)
+
+    llm = FakeLLM(default=agent)
+    monkeypatch.setattr(agent_module, "_get_client", lambda: llm)
+    monkeypatch.setattr(tools_module, "get_retriever", lambda: FakeRetriever(RETRACTATION))
     monkeypatch.setattr(summary_module, "summarize", lambda messages, fallback, client=None:
                         TicketSummary(question=fallback, summary="Résumé : " + fallback))
     store = FakeStore()
     monkeypatch.setattr(store_module, "get_ticket_store", lambda: store)
     state["store"] = store
+    state["llm"] = llm
     return state
 
 
@@ -145,26 +130,25 @@ def test_answered_question_ends_without_offer(fakes: dict) -> None:
 
 
 def test_unanswerable_question_pauses_on_an_offer_then_creates_one_ticket(fakes: dict) -> None:
-    fakes["docs_status"] = "unanswerable"
+    fakes["mode"] = "unanswerable"
     graph = build_graph(InMemorySaver())
     out = run(graph, "t-yes", {"query": "Question sans réponse ?", "user": USER})
     offer = out["offer"]
     assert offer["reason"] == "unanswerable" and offer["text"] == fixed_reply("escalation_offer_unanswerable")
     # the refusal and the offer are both in the history, the offer last
-    assert [m["content"] for m in out["values"]["messages"]][-2:] == [
-        "Je ne dispose pas de cette information.", offer["text"]]
+    assert [m["content"] for m in out["values"]["messages"]][-2:] == [NOT_FOUND, offer["text"]]
     assert fakes["store"].tickets == {}  # nothing before the seller's yes
 
     done = run(graph, "t-yes", Command(resume={"confirm": True}))
     assert done["offer"] is None and done["values"]["answer_status"] == "escalation_created"
     ticket = fakes["store"].tickets["VN-1001"]
     assert ticket["reason"] == "unanswerable" and ticket["conversation_id"] == "t-yes"
-    assert ticket["sources"] == ["Support.md"] and ticket["user_login"] == "test_actif"
+    assert ticket["question"] == "Question sans réponse ?" and ticket["user_login"] == "test_actif"
     assert "VN-1001" in done["values"]["messages"][-1]["content"]
 
 
 def test_declined_offer_creates_no_ticket(fakes: dict) -> None:
-    fakes["docs_status"] = "unanswerable"
+    fakes["mode"] = "unanswerable"
     graph = build_graph(InMemorySaver())
     run(graph, "t-no", {"query": "Question sans réponse ?", "user": USER})
     out = run(graph, "t-no", Command(resume={"confirm": False}))
@@ -172,21 +156,44 @@ def test_declined_offer_creates_no_ticket(fakes: dict) -> None:
     assert out["values"]["messages"][-1]["content"] == fixed_reply("escalation_declined")
 
 
-def test_compliance_gets_no_business_answer_only_the_offer(fakes: dict) -> None:
+def test_compliance_offer_is_forced_by_code_whatever_the_agent_says(fakes: dict) -> None:
+    fakes["mode"] = "plain"  # the agent does not propose anything
     graph = build_graph(InMemorySaver())
     out = run(graph, "t-plainte", {"query": "Mon client menace de porter plainte", "user": USER})
-    assert out["offer"]["reason"] == "compliance" and out["values"]["answer"] == ""
-    assert [m["role"] for m in out["values"]["messages"]] == ["user", "assistant"]  # no empty message
+    assert out["offer"]["reason"] == "compliance"
+    assert [m["role"] for m in out["values"]["messages"]] == ["user", "assistant", "assistant"]
+
+
+def test_write_order_offer_is_forced_by_code(fakes: dict) -> None:
+    fakes["mode"] = "plain"
+    out = run(build_graph(InMemorySaver()), "t-order", {"query": "Annule ma vente du 12 novembre", "user": USER})
+    assert out["offer"]["reason"] == "action"
+
+
+def test_reply_claiming_a_transfer_gets_a_real_offer(fakes: dict) -> None:
+    """EH08: the model wrote "je transmets" without setting the hand-over field."""
+    fakes["llm"].default = lambda request: final("Je transmets bien votre demande au back-office.", "other")
+    out = run(build_graph(InMemorySaver()), "t-claim", {"query": "Transmets ça au back-office stp", "user": USER})
+    assert out["offer"]["reason"] == "wants_human"
+    assert "transmets" not in " ".join(m["content"] for m in out["values"]["messages"])
+
+
+def test_back_office_role_gets_no_offer(fakes: dict) -> None:
+    fakes["mode"] = "wants_human"
+    out = run(build_graph(InMemorySaver()), "t-bo", {"query": "Je veux parler à quelqu'un",
+                                                     "user": {"login": "bo.venom", "role": "backoffice"}})
+    assert out["offer"] is None
 
 
 def test_dissatisfied_ticket_carries_the_answer_the_seller_rejected(fakes: dict) -> None:
     graph = build_graph(InMemorySaver())
     run(graph, "t-dis", {"query": "Quel est le délai ?", "user": USER})
-    fakes["route"] = RouteResult(intent="docs", dissatisfied=True)
+    fakes["mode"] = "dissatisfied"
     out = run(graph, "t-dis", {"query": "Ça ne répond pas à ma question", "user": USER})
     assert out["offer"]["reason"] == "dissatisfied"
     run(graph, "t-dis", Command(resume={"confirm": True}))
-    assert fakes["store"].tickets["VN-1001"]["ai_attempt"] == "Le délai est de 14 jours."
+    assert fakes["store"].tickets["VN-1001"]["ai_attempt"] == ANSWER
+    assert fakes["store"].tickets["VN-1001"]["seller_message"] == "Ça ne répond pas à ma question"
 
 
 def test_ticket_creation_is_idempotent_for_one_offer(fakes: dict) -> None:
@@ -221,7 +228,7 @@ def client(fakes: dict) -> TestClient:
 
 
 def test_api_offer_then_confirm(client: TestClient, fakes: dict) -> None:
-    fakes["docs_status"] = "unanswerable"
+    fakes["mode"] = "unanswerable"
     events = parse_sse(client.post("/chat", json={"message": "Question sans réponse ?"}, headers=auth()).text)
     kinds = [k for k, _ in events]
     assert kinds.index("answer") < kinds.index("escalation") < kinds.index("done")
@@ -248,21 +255,21 @@ def test_api_offer_then_confirm(client: TestClient, fakes: dict) -> None:
 
 
 def test_new_message_instead_of_answering_drops_the_offer(client: TestClient, fakes: dict) -> None:
-    fakes["docs_status"] = "unanswerable"
+    fakes["mode"] = "unanswerable"
     first = parse_sse(client.post("/chat", json={"message": "Question sans réponse ?"}, headers=auth()).text)
     conversation_id = first[-1][1]["conversation_id"]
-    fakes["docs_status"] = "answered"
+    fakes["mode"] = "answered"
     events = parse_sse(client.post("/chat", json={"message": "Quel est le délai ?", "conversation_id": conversation_id},
                                    headers=auth()).text)
     assert events[-1][1]["status"] == "answered" and "escalation" not in [k for k, _ in events]
     history = client.get(f"/conversations/{conversation_id}", headers=auth()).json()["messages"]
-    assert history[-1]["content"] == "Le délai est de 14 jours."
+    assert history[-1]["content"] == ANSWER
     assert fixed_reply("escalation_declined") not in [m["content"] for m in history]  # dropped silently
     assert fakes["store"].tickets == {}
 
 
 def test_workbench_is_back_office_only(client: TestClient, fakes: dict) -> None:
-    fakes["docs_status"] = "unanswerable"
+    fakes["mode"] = "unanswerable"
     first = parse_sse(client.post("/chat", json={"message": "Question sans réponse ?"}, headers=auth()).text)
     offer = next(d for k, d in first if k == "escalation")
     client.post("/chat/escalation", headers=auth(), json={
@@ -348,73 +355,6 @@ def test_outbox_retries_then_marks_dead(pg_store: TicketStore) -> None:
     assert notification["status"] == "DEAD" and notification["attempts"] == MAX_ATTEMPTS
 
 
-def test_compliance_topics_need_the_router_strong_words_do_not() -> None:
-    general = RouteResult(intent="docs")
-    assert decide(general, "Qu'est-ce que l'abus de faiblesse ?", "salesman").target == "docs_skill"
-    assert decide(general, "Comment un client peut-il faire une réclamation ?", "salesman").target == "docs_skill"
-    case = RouteResult(intent="docs", compliance_risk=True)
-    assert decide(case, "Ma cliente âgée parle d'abus de faiblesse", "salesman").target == "escalate"
-    assert decide(general, "Le client veut porter plainte contre moi", "salesman").reason == "compliance:plainte"
-
-
-def test_complaint_with_a_request_for_a_person_counts_as_dissatisfied() -> None:
-    both = RouteResult(dissatisfied=True, wants_human=True)
-    assert decide(both, "Ça ne m'aide pas, passe-moi quelqu'un", "salesman", has_history=True).reason == "dissatisfied"
-    assert decide(both, "Passe-moi quelqu'un", "salesman", has_history=False).reason == "wants_human"
-
-
-def test_operation_nouns_are_not_orders() -> None:
-    action = RouteResult(intent="action")
-    assert decide(action, "Quel est le rôle du back-office dans une réactivation ?", "salesman").target == "docs_skill"
-    assert decide(action, "Comment se passe l'annulation d'un contrat ?", "salesman").target == "docs_skill"
-    for order in ["Réactive mon compte s'il te plaît", "Peux-tu annuler ma vente du 12 novembre ?",
-                  "Supprime le doublon de mon contrat", "Modifie l'adresse e-mail de mon client"]:
-        assert decide(action, order, "salesman").reply_key == "action_refused", order
-
-
-@pytest.mark.parametrize(("text", "key"), [
-    ("t'es qui", "assistant_about"),
-    ("Bonjour", "smalltalk_greeting"),
-    ("Salut, ça va ?", "smalltalk_greeting"),
-    ("Bonjour, tu es qui ?", "assistant_about"),
-    ("Qu'est-ce que tu sais faire ?", "assistant_about"),
-    ("Merci, c'est clair !", "smalltalk_thanks"),
-    ("ok d'accord", "smalltalk_thanks"),
-])
-def test_smalltalk_gets_a_fixed_reply_and_no_offer(text: str, key: str) -> None:
-    decision = decide(RouteResult(intent="smalltalk"), text, "salesman").as_dict()
-    assert (decision["target"], decision["reply_key"]) == ("fixed_reply", key)
-    assert escalation_reason(decision, "fixed", "salesman") is None
-
-
-def test_presentation_keeps_its_list_on_separate_lines() -> None:
-    about = fixed_reply("assistant_about")
-    assert about.startswith("Je suis l'assistant Venom") and about.count("\n- ") == 4
-
-
-def test_what_to_do_after_a_mistake_is_not_an_order() -> None:
-    action = RouteResult(intent="action")
-    assert decide(action, "J'ai créé deux contrats identiques par erreur, que faire ?", "salesman").target == "docs_skill"
-    assert decide(action, "Crée un nouveau contrat pour mon client", "salesman").reply_key == "action_refused"
-
-
-def test_off_topic_steers_back_to_work_other_suppliers_keep_the_referral() -> None:
-    off = decide(RouteResult(intent="out_of_scope"), "Quelle est l'IA la plus puissante au monde ?", "salesman")
-    assert off.reply_key == "off_topic" and "manager" not in fixed_reply("off_topic")
-    edf = decide(RouteResult(intent="out_of_scope", supplier="TotalEnergies"), "Les offres TotalEnergies ?", "salesman")
-    assert edf.reply_key == "out_of_scope" and edf.reply_values == {"supplier": "TotalEnergies"}
-
-
-def test_imperative_order_is_refused_even_when_the_router_says_docs() -> None:
-    docs = RouteResult(intent="docs")
-    for order in ["Modifie l'adresse e-mail de mon client dans le contrat P-48213", "Annulez ma vente du 12",
-                  "Supprime le doublon de mon contrat", "Réactive mon compte"]:
-        assert decide(docs, order, "salesman").reply_key == "action_refused", order
-    for question in ["Valider une vente prend combien de temps ?", "Modification de l'adresse e-mail : comment faire ?",
-                     "Change d'adresse e-mail, que faire ?", "Comment annuler une vente ?"]:
-        assert decide(docs, question, "salesman").target == "docs_skill", question
-
-
 def test_mistral_clients_retry_overload_errors() -> None:
     from app.llm import RETRIES, mistral_client
 
@@ -423,8 +363,52 @@ def test_mistral_clients_retry_overload_errors() -> None:
     assert RETRIES.retry_connection_errors and RETRIES.backoff.max_elapsed_time <= 15_000
 
 
-def test_pay_scale_is_refused_in_code_whatever_the_router_says() -> None:
-    docs = RouteResult(intent="docs")
-    for q in ["Où trouver le barème de rémunération ?", "Quelles sont les conditions de rémunération de mes ventes ?"]:
-        assert decide(docs, q, "salesman").reply_key == "compensation", q
-    assert decide(docs, "Les ventes hors zone sont-elles rémunérées ?", "salesman").target == "docs_skill"
+def test_context_window_runs_from_the_previous_ticket_to_this_one() -> None:
+    from app.escalation.summary import context_window
+
+    msgs = [{"role": "user", "content": "q0"}, {"role": "assistant", "content": "Transmis (ticket VN-1001)."}]
+    for i in range(1, 8):  # VN-1004: the problem was stated many turns before the hand-over
+        msgs += [{"role": "user", "content": f"q{i}"}, {"role": "assistant", "content": f"a{i}"}]
+    msgs += [{"role": "assistant", "content": "Votre demande a été transmise (ticket VN-1009)."},
+             {"role": "user", "content": "autre question"}, {"role": "assistant", "content": "autre réponse"}]
+    window = context_window(msgs, ref="VN-1009")
+    assert window[0]["content"] == "q1" and window[-1]["content"].endswith("(ticket VN-1009).")
+    assert context_window(msgs)[0]["content"] == "autre question"  # no ref: after the last ticket
+    assert len(context_window(msgs, ref="VN-1009", max_messages=4)) == 4
+
+
+def test_overloaded_main_model_falls_back_once() -> None:
+    import httpx
+
+    from app.llm import complete_with_fallback
+
+    class Overloaded(Exception):
+        raw_response = httpx.Response(503)
+
+    calls: list[str] = []
+
+    class Client:
+        class chat:
+            @staticmethod
+            def complete(model: str, **_: object) -> str:
+                calls.append(model)
+                if model == "medium":
+                    raise Overloaded
+                return "ok"
+
+    assert complete_with_fallback(Client(), "medium", "small", messages=[]) == "ok"
+    assert calls == ["medium", "small"]
+
+    class BadRequest(Exception):
+        raw_response = httpx.Response(400)
+
+    class Client400:
+        class chat:
+            @staticmethod
+            def complete(model: str, **_: object) -> str:
+                raise BadRequest
+
+    with pytest.raises(BadRequest):
+        complete_with_fallback(Client400(), "medium", "small", messages=[])
+
+
