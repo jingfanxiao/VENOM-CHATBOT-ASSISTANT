@@ -9,9 +9,11 @@ word the answer. What code decides: the credentials and the figures (tools), whe
 answer may be sent (grounding check), and whether a hand-over is offered (escalation_check).
 """
 
+import contextvars
 import datetime as dt
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -99,6 +101,16 @@ def conversation(history: list[dict[str, str]], query: str) -> list[dict[str, st
     return merged
 
 
+def run_tools(calls: list[Any], ctx: ToolContext) -> list[str]:
+    """Run the tool calls of one round, in parallel when there are several; outputs keep the call order."""
+    if len(calls) == 1:
+        return [run_tool(calls[0].function.name, calls[0].function.arguments, ctx)]
+    with ThreadPoolExecutor(max_workers=min(len(calls), 4)) as pool:
+        futures = [pool.submit(contextvars.copy_context().run, run_tool,  # keeps the usage tracking
+                               c.function.name, c.function.arguments, ctx) for c in calls]
+        return [f.result() for f in futures]
+
+
 def run_agent(query: str, history: list[dict[str, str]], user: dict[str, Any], ctx: ToolContext,
               constraints: list[str] | None = None, client: Any = None) -> tuple[Checked, list[str]]:
     """Run the tool loop and the grounding check. Returns the checked answer and flags."""
@@ -134,7 +146,7 @@ def run_agent(query: str, history: list[dict[str, str]], user: dict[str, Any], c
                 for c in calls]})
             for call in calls:
                 _emit(TOOL_LABELS.get(call.function.name, "Recherche"))
-                output = run_tool(call.function.name, call.function.arguments, ctx)
+            for call, output in zip(calls, run_tools(calls, ctx)):
                 messages.append({"role": "tool", "name": call.function.name, "tool_call_id": call.id,
                                  "content": output})
             continue

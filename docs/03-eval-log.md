@@ -521,3 +521,104 @@ The owner role-played a seller and found four problems on ticket VN-1002.
 | Offers on the 16 negatives | 0 |
 | Tests | 173 passed |
 | Browser | 8 turns → clarify → hand-over → VN-1003: seller message, 11 of 17 messages, "show all" works |
+
+## P7.5: agent redesign with Claude Haiku 5.5 (2026-12-16)
+
+The classifier and per-intent skills are replaced by one tool-calling agent with read-only tools and code
+checks (design: [04-agent-redesign.md](04-agent-redesign.md)). Answer model Claude Haiku 5.5
+(`AGENT_PROVIDER=anthropic`); judge mistral-large, **1 vote** (cost), so a single case can flip between runs.
+
+| Run | Set | Result | Notes |
+|---|---|---|---|
+| rules only | smoke 20 | 20/20 rules | no judge |
+| judged, before fixes | smoke 20 | 11/20, critical 0.14 | answers added unasked details; definitions cut by chunking |
+| 120739, after chunking + "stay on the question" | smoke 20 | 14/20 (70%), OK+PARTIEL 80%, critical 1.0 | MRR 0.898, $0.75 |
+| 130925 | full 89 | **65/89 (73%)**, critical 0.636 | $2.15 in total, of which Haiku $0.14 |
+| 133725, rerun of the 24 failures after fixes | 24 | 11 now OK | FAQ11, 22, 31, 32, 36, 45, 52, 59, 64, MT01, MT02; MT03 unscored (Mistral 402) |
+
+Reference points on the same 89 cases: old pipeline v4 (Mistral) 72/89 (81%); mistral-small 52/89.
+If the other 65 still hold, the fixed agent is about 76 to 78/89. **Not verified**: needs a full run.
+
+Fixes between 130925 and 133725:
+1. Oversized chunks are cut between lines and sentences, never inside a word; the continuation keeps the
+   section heading and lead-in line (a status definition was split without its column name).
+2. Prompt: answer only what was asked, no general knowledge, combine a definition split over two passages.
+3. Out-of-scope suppliers: fixed reply in code without a model call; another supplier named with ENGIE
+   becomes a turn constraint (FAQ11, 22, 31, 32, 52).
+4. PIE05: another seller's figures are refused by the tool, by argument or by code name detection
+   (non-managers). The 133725 run still failed it (the model dropped the name); the code detection came
+   after and is covered by tests only.
+5. DAT03: the `call` role gets the fixed `no_data_access` sentence from the tool. Tests only.
+6. Output guard: euro amounts allowed in legal-penalty sentences only (FAQ59).
+
+### Hand-over with the agent (escalation_eval, 28 positives + 16 negatives)
+
+| | Before | After |
+|---|---|---|
+| Offers on the 28 positive cases | 13/28 | **24/28 (86%)** |
+| False offers on the 16 negatives | | 1 (EN09) |
+
+Change: `propose_handover` (a tool the model often forgot to call) became a required `handover` field of
+the final answer; a reply claiming "I forwarded your request" is cleaned and turned into a real offer.
+Still failing: ED01, ED05, ED07 (dissatisfaction not flagged), EC04 (offered as `unanswerable`, expected
+`compliance`).
+
+### Local embeddings: BAAI/bge-m3 instead of mistral-embed
+
+Reason: with no Mistral credit the query embedding failed and every search failed. Now
+`EMBEDDING_PROVIDER=local` (default) or `mistral`; `kb_meta` records the model; the retriever falls
+back to full-text search if the query embedding fails. Re-ingested: 27 files, 208 parents, 1,953 children.
+
+| | mistral-embed | bge-m3, pool 12 | bge-m3, pool 30 (adopted) |
+|---|---|---|---|
+| Full run, rules only (141649) | hit@8 1.0, MRR 0.813 | hit@8 0.967, MRR 0.757 | |
+| Same 60 labelled queries, hit@6 / MRR | | 0.967 / 0.777 | **0.983 / 0.777** |
+| Search latency (embed + rerank, CPU) | about 0.3 s + rerank | 3.1 s | 3.6 s |
+
+The Mistral and local rows of the full run used different agent queries, so they are not strictly
+comparable; a same-query comparison needs Mistral credit. Rules-only full run 141649: 89/89 rules,
+p50 5.9 s, p95 14.7 s, $0.13.
+
+Engineering notes: bge-m3 on Apple MPS was slower than CPU (load 177 s, 21 s per query vs 10 s and
+about 1 s); `TOKENIZERS_PARALLELISM=false` avoids a tokenizer deadlock on the first encode.
+
+### Format retry (front-end report, "code de vérification")
+
+A turn degraded to "Je n'ai pas trouvé d'information fiable" after 31 s: the model answered in plain
+text, the single correction was used for the format, and the corrected answer then failed the figure
+check. Now a plain-text answer gets one separate format retry with a strict JSON schema
+(`output_config.format`), which does not use up the content correction. Forcing the schema on every
+round was tried first: Haiku then stopped calling tools. Live replay: correct answer, 23.8 s.
+
+### Open items
+
+1. Full 89-case confirmation run (about $2.2) after a Mistral top-up or a judge change.
+2. Hand-over: ED01, ED05, ED07, EC04.
+3. Latency: 15 to 24 s on multi-step turns (several model calls + local rerank); see the speed work below.
+
+## Speed: parallel tool calls, API models only (2026-12-17)
+
+Changes:
+- The tool calls of one round run in parallel threads (K / S labels numbered under a lock); the prompt
+  asks the model to call in one round every tool it already knows it needs.
+- All models are APIs. The local bge-m3 embeddings and the local bge-reranker were removed (the
+  development machine became unusable while they ran; the company IT allows APIs as long as the data
+  is not used for training). Embeddings: mistral-embed; rerank: qwen3-rerank (DashScope); rerank pool
+  back to 12 parents, 20 candidates per search.
+- KB re-ingested with mistral-embed: 27 files, 203 parents, 2,050 children.
+- Note: the `.env` already selected DashScope, so the earlier eval runs also reranked with
+  qwen3-rerank; only the embeddings were local in 141649.
+
+| Run | Result | Latency |
+|---|---|---|
+| 103937, smoke 20, rules only, Haiku | 20/20 rules, hit@8 1.0, MRR 0.824, $0.038 | p50 5.4 s, p95 9.2 s, mean 6.1 s |
+| 120739 (12-16), smoke 20, for reference | | p50 5.35 s, p95 11.0 s, mean 5.7 s |
+
+The smoke questions mostly need a single search, so the gain shows on multi-step turns:
+
+| Question (agent only, no graph) | Before | After |
+|---|---|---|
+| "je reçois pas le code de vérification" | 31 s in the front end (included a format failure) | 7.7 s: search 1.7 s, account 0.2 s |
+| "plus accès à Partner Co, compte suspendu ?" | | 5.7 s: account + search in one parallel round, 1.65 s |
+
+Most of the remaining time is the 2 to 3 Haiku calls per turn (about 2 s each).

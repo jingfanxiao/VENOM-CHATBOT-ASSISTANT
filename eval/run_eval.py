@@ -167,7 +167,7 @@ def run_config(top_k: int, csv_path: Path) -> dict[str, Any]:
         "top_k_judge_check": top_k,
         "agent_search_top_k": ToolContext.__dataclass_fields__["top_k"].default,
         "reranker": settings.reranker_provider,
-        "rerank_model": settings.dashscope_rerank_model if settings.reranker_provider == "dashscope" else settings.reranker_model,
+        "rerank_model": settings.dashscope_rerank_model if settings.reranker_provider == "dashscope" else None,
         "answer_model": settings.mistral_model_main,
         "answer_temperature": settings.answer_temperature,
         "answer_min_rerank_score": settings.answer_min_rerank_score,

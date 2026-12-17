@@ -11,6 +11,7 @@ There is no write tool: the CRM API used here has GET endpoints only.
 import datetime as dt
 import json
 import logging
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -105,6 +106,9 @@ class ToolContext:
     passages: list[dict[str, Any]] = field(default_factory=list)  # K1..Kn, in order
     crm_results: dict[str, str] = field(default_factory=dict)  # S1 / A1 -> text the model saw
     calls: list[dict[str, Any]] = field(default_factory=list)
+    # Tools of one round run in parallel threads: the slow part (search, CRM) runs outside the
+    # lock, the numbering of K / S labels and the call log inside it.
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
 
 def run_tool(name: str, raw_arguments: str | dict[str, Any] | None, ctx: ToolContext) -> str:
@@ -135,7 +139,8 @@ def _result(ctx: ToolContext, name: str, args: dict[str, Any], output: dict[str,
     crm_text = output.get("S1") or output.get("A1")
     if crm_text:  # the seller's own CRM data, kept with the turn for the trace and the evaluation
         call["crm"] = crm_text
-    ctx.calls.append(call)
+    with ctx.lock:
+        ctx.calls.append(call)
     return json.dumps(output, ensure_ascii=False)
 
 
@@ -163,17 +168,18 @@ def get_retriever() -> Any:
 
 def _search_kb(args: SearchKb, ctx: ToolContext) -> dict[str, Any]:
     docs = (ctx.retriever or get_retriever()).retrieve(query=args.query, top_k=ctx.top_k)
-    known = {p["parent_id"]: p["id"] for p in ctx.passages}
     found: dict[str, str] = {}
-    for doc in docs:
-        if doc.parent_id in known:  # same passage as an earlier search: same label
-            found[known[doc.parent_id]] = doc.content
-            continue
-        label = f"K{len(ctx.passages) + 1}"
-        ctx.passages.append({"id": label, "parent_id": doc.parent_id, "source_file": doc.source_file,
-                             "content": doc.content, "score": doc.score})
-        known[doc.parent_id] = label
-        found[label] = doc.content
+    with ctx.lock:
+        known = {p["parent_id"]: p["id"] for p in ctx.passages}
+        for doc in docs:
+            if doc.parent_id in known:  # same passage as an earlier search: same label
+                found[known[doc.parent_id]] = doc.content
+                continue
+            label = f"K{len(ctx.passages) + 1}"
+            ctx.passages.append({"id": label, "parent_id": doc.parent_id, "source_file": doc.source_file,
+                                 "content": doc.content, "score": doc.score})
+            known[doc.parent_id] = label
+            found[label] = doc.content
     if not found:
         return {"passages": {}, "note": "no passage found"}
     return {"passages": found}
@@ -207,8 +213,9 @@ def _get_my_sales(args: GetMySales, ctx: ToolContext) -> dict[str, Any]:
             return {"error": "too many sales to filter by energy: ask for a shorter period"}
         result = filter_energie(result, args.energie)
     text = format_sales(result, period, team=team, statut=args.statut, energie=args.energie)
-    label = f"S{sum(1 for k in ctx.crm_results if k.startswith('S')) + 1}"
-    ctx.crm_results[label] = text
+    with ctx.lock:
+        label = f"S{sum(1 for k in ctx.crm_results if k.startswith('S')) + 1}"
+        ctx.crm_results[label] = text
     return {label: text}
 
 
@@ -231,6 +238,7 @@ def _check_my_account(_: CheckMyAccount, ctx: ToolContext) -> dict[str, Any]:
         "non_accredite": "aucun quiz validé : se rapprocher du manager",
     }[d.status])
     text = "\n".join(lines)
-    ctx.crm_results["A1"] = text
+    with ctx.lock:
+        ctx.crm_results["A1"] = text
     return {"A1": text}
 

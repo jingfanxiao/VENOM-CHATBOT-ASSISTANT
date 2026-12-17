@@ -18,11 +18,7 @@ class Settings(BaseSettings):
     mistral_api_key: str = ""
     mistral_model_fast: str = "mistral-small-latest"
     mistral_model_main: str = "mistral-medium-latest"
-    mistral_embed_model: str = "mistral-embed"
-    # Knowledge-base embeddings: "local" (BAAI/bge-m3 on this machine, free) or "mistral" (API).
-    # Changing it needs a re-ingestion (python -m app.rag.ingest): retrieval checks kb_meta.
-    embedding_provider: str = "local"
-    local_embed_model: str = "BAAI/bge-m3"
+    mistral_embed_model: str = "mistral-embed"  # changing it needs a re-ingestion (kb_meta)
     # Agent model provider: "mistral" (mistral_model_main, mistral_model_fast on overload) or
     # "anthropic" (anthropic_agent_model; credentials: ANTHROPIC_API_KEY or `ant auth login`)
     agent_provider: str = "mistral"
@@ -39,9 +35,8 @@ class Settings(BaseSettings):
     claude_judge_model: str = "claude-opus-5-5"
     claude_judge_effort: str = "medium"
 
-    # Reranker configuration ("dashscope" | "local" | "none")
-    reranker_provider: str = "local"
-    reranker_model: str = "BAAI/bge-reranker-v2-m3"
+    # Reranker: "dashscope" (hosted qwen3-rerank, same as the Dify version) or "none" (RRF order)
+    reranker_provider: str = "dashscope"
 
     # Hosted reranker (Alibaba Cloud Model Studio / DashScope), same model as the Dify version
     dashscope_api_key: str = ""

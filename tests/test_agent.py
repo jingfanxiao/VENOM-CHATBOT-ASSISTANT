@@ -352,3 +352,33 @@ def test_overload_detection_covers_anthropic_errors() -> None:
 
     assert is_overload(SimpleNamespace(status_code=529, response=None))
     assert not is_overload(SimpleNamespace(status_code=400, response=None))
+
+
+# --- speed: tool calls of one round run in parallel ----------------------------------------
+
+class SlowRetriever(FakeRetriever):
+    def retrieve(self, query: str, top_k: int = 8) -> list[Any]:
+        import time
+        time.sleep(0.3)
+        docs = super().retrieve(query, top_k)
+        return docs[:1] if query == "délai de rétractation" else docs  # first query: 1 passage; second: 2
+
+
+def test_tool_calls_of_one_round_run_in_parallel_with_consistent_labels() -> None:
+    import json
+    import time
+    from types import SimpleNamespace
+
+    from app.nodes.agent import run_tools
+
+    c = ctx(retriever=SlowRetriever(RETRACTATION, PARTNER_CO))
+    calls = [SimpleNamespace(id=f"c{q}", function=SimpleNamespace(name="search_kb", arguments=json.dumps({"query": q})))
+             for q in ("délai de rétractation", "accès Partner Co")]
+    start = time.perf_counter()
+    outputs = [json.loads(o) for o in run_tools(calls, c)]
+    assert time.perf_counter() - start < 0.5  # two 0.3 s searches, not one after the other
+    assert len(outputs[0]["passages"]) == 1 and len(outputs[1]["passages"]) == 2  # outputs keep the call order
+    assert [p["id"] for p in c.passages] == ["K1", "K2"]  # the shared passage got one label only
+    shared = next(iter(outputs[0]["passages"]))
+    assert shared in outputs[1]["passages"]
+    assert len(c.calls) == 2

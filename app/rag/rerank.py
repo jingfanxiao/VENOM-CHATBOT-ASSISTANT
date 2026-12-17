@@ -1,4 +1,4 @@
-"""Pluggable reranking module: no-op (RRF only), local CrossEncoder, or hosted DashScope."""
+"""Pluggable reranking module: no-op (RRF only) or hosted DashScope (qwen3-rerank)."""
 
 import logging
 from dataclasses import dataclass, field
@@ -43,58 +43,6 @@ class NoOpReranker:
     ) -> list[RetrievedDocument]:
         """Return top_k documents without modifying RRF scores."""
         return documents[:top_k]
-
-
-class LocalCrossEncoderReranker:
-    """Local CrossEncoder reranker (e.g., BAAI/bge-reranker-v2-m3)."""
-
-    def __init__(self, model_name: str = "BAAI/bge-reranker-v2-m3") -> None:
-        self.model_name = model_name
-        self._model = None
-
-    def _load_model(self):
-        """Lazy-load sentence-transformers CrossEncoder on first use."""
-        if self._model is None:
-            try:
-                from sentence_transformers import CrossEncoder
-            except ImportError as exc:
-                raise ImportError(
-                    "Local reranker requires optional dependencies. "
-                    "Install with: pip install -e '.[rerank-local]'"
-                ) from exc
-            logger.info("Loading local reranker model: %s", self.model_name)
-            self._model = CrossEncoder(self.model_name)
-        return self._model
-
-    def rerank(
-        self,
-        query: str,
-        documents: list[RetrievedDocument],
-        top_k: int,
-    ) -> list[RetrievedDocument]:
-        """Score (query, document) pairs using the local CrossEncoder."""
-        if not documents:
-            return []
-
-        model = self._load_model()
-        pairs = [(query, doc.content) for doc in documents]
-        scores = model.predict(pairs)
-
-        reranked: list[RetrievedDocument] = []
-        for doc, score in zip(documents, scores):
-            reranked.append(
-                RetrievedDocument(
-                    parent_id=doc.parent_id,
-                    source_file=doc.source_file,
-                    content=doc.content,
-                    score=float(score),
-                    matched_child_content=doc.matched_child_content,
-                    metadata={**doc.metadata, "rerank_provider": "local"},
-                )
-            )
-
-        reranked.sort(key=lambda item: item.score, reverse=True)
-        return reranked[:top_k]
 
 
 DASHSCOPE_NATIVE_URL = (
@@ -216,18 +164,9 @@ class DashScopeReranker:
         return reranked[:top_k]
 
 
-def get_reranker(
-    provider: str = "none",
-    model_name: str = "BAAI/bge-reranker-v2-m3",
-) -> BaseReranker:
-    """Factory returning the configured reranker instance.
-
-    provider: "none" (RRF only), "local" (bge CrossEncoder), or "dashscope" (qwen3-rerank).
-    """
-    normalized = (provider or "none").strip().lower()
-    if normalized == "local":
-        return LocalCrossEncoderReranker(model_name=model_name)
-    if normalized == "dashscope":
+def get_reranker(provider: str = "none") -> BaseReranker:
+    """Factory: "dashscope" (qwen3-rerank API) or "none" (keep the RRF order)."""
+    if (provider or "none").strip().lower() == "dashscope":
         from app.config import get_settings
 
         settings = get_settings()

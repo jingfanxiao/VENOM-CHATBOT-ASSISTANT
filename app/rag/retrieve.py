@@ -6,7 +6,6 @@ French full-text search alone: fewer synonyms found, but the assistant keeps ans
 
 import argparse
 import logging
-import os
 from typing import Any
 
 import sqlalchemy as sa
@@ -77,7 +76,7 @@ class HybridRetriever:
     def __init__(
         self,
         reranker: BaseReranker | None = None,
-        candidate_k: int = 40,
+        candidate_k: int = 20,
     ) -> None:
         self.settings = get_settings()
         self.engine = sa.create_engine(self.settings.database_url)
@@ -87,17 +86,7 @@ class HybridRetriever:
         if reranker is not None:
             self.reranker = reranker
         else:
-            provider = getattr(
-                self.settings,
-                "reranker_provider",
-                os.getenv("RERANKER_PROVIDER", "none"),
-            )
-            model_name = getattr(
-                self.settings,
-                "reranker_model",
-                os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-v2-m3"),
-            )
-            self.reranker = get_reranker(provider=provider, model_name=model_name)
+            self.reranker = get_reranker(provider=self.settings.reranker_provider)
 
     def _check_embedding_model(self) -> None:
         with self.engine.connect() as conn:
@@ -107,8 +96,8 @@ class HybridRetriever:
                     "SELECT value FROM kb_meta WHERE key = 'embedding_model'")).scalar()
         if stored and stored != embedding_model_id():
             raise EmbeddingMismatch(
-                f"the knowledge base was ingested with {stored} but EMBEDDING_PROVIDER gives "
-                f"{embedding_model_id()}: re-ingest (python -m app.rag.ingest) or change the setting")
+                f"the knowledge base was ingested with {stored} but the configured model is "
+                f"{embedding_model_id()}: re-ingest with python -m app.rag.ingest")
 
     def _embed_query(self, query: str) -> str | None:
         """The query as a pgvector literal, or None when the embedding fails (FTS only)."""
@@ -204,10 +193,9 @@ class HybridRetriever:
             vector_hits = self._vector_search(conn, vec_literal) if vec_literal else []
             fts_hits = self._fts_search(conn, query)
             fused = fuse_rrf_by_parent(vector_hits, fts_hits, rrf_k=RRF_K)
-            # Hydrate more than top_k so the reranker has sufficient candidates. 30 parents (was 12):
-            # with the local bge-m3 embeddings hit@6 0.967 -> 0.983 on the 60 labelled cases,
-            # for +0.4 s of reranking on CPU.
-            candidates = self._hydrate_parents(conn, fused[: max(top_k * 5, 30)])
+            # Hydrate more than top_k so the reranker has enough candidates (12 parents: the
+            # baseline of docs/03-eval-log.md, hit@8 0.984 with mistral-embed + qwen3-rerank).
+            candidates = self._hydrate_parents(conn, fused[: max(top_k + 4, 12)])
 
         return self.reranker.rerank(query=query, documents=candidates, top_k=top_k)
 
@@ -219,7 +207,7 @@ def main() -> None:
     parser.add_argument("--top-k", type=int, default=8, help="Number of parent documents to return.")
     parser.add_argument(
         "--reranker",
-        choices=["none", "local", "dashscope"],
+        choices=["none", "dashscope"],
         default="none",
         help="Reranker provider to use for this query.",
     )

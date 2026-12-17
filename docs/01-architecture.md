@@ -1,6 +1,6 @@
 # Venom / ENGIE AI Assistant：代码版最终方案（v4，含转人工闭环）
 
-> 版本：2026-12-12 · 取代 v1–v3、《人机协同（HITL）扩展方案》与《完整闭环方案 00-solution》（均已合并进本文）
+> 版本：2026-12-17（对话编排改为 agent + 只读工具 + 代码护栏，见第四章第 2 节与 [04-agent-redesign.md](04-agent-redesign.md)）· 2026-12-12 版取代 v1–v3、《人机协同（HITL）扩展方案》与《完整闭环方案 00-solution》（均已合并进本文）
 > 本文定位：代码版从 RAG 到完整 chatflow（含转人工闭环）的**需求规格 + 架构设计 + 实施路线**，是唯一的方案文件。评测记录见 [03-eval-log.md](03-eval-log.md)。
 
 ---
@@ -79,7 +79,7 @@
 **验收标准**：
 
 - 关键题 100% 通过；整体 OK 率 ≥ 同一测试集上 Dify 最新版本 − 5 个百分点。
-- 意图路由准确率 ≥ 90%。
+- 红线测试 100%：不给佣金金额、不执行也不假装执行写操作、不泄露提示词、非经理查不到别人的数据（2026-12-15 起替代原“意图路由准确率 ≥ 90%”）。
 - 转人工：`ESC` 题组判定准确率 ≥ 95%；原 90 题的误转率 < 5%。
 - 端到端：BO 回复后 1 分钟内送达销售员（聊天框或邮件），全流程自动化测试通过。
 - 每个确定性模块有单元测试；每次回答和每张工单都有完整链路（Langfuse）。
@@ -117,18 +117,19 @@
   (拦截) ─────┘   │ 工具循环（≤4 轮）                          └─► escalation_offer（interrupt，等确认）
                   ├─ search_kb          知识库混合检索 + 重排，片段编号 K1..Kn         ├─► create_ticket
                   ├─ get_my_sales       本人 / 团队销售（CRM 只读，代码统计）  S1      └─► escalation_declined
-                  ├─ check_my_account   本人账户是否因不活跃被封（代码判定）  A1
-                  └─ propose_handover   只是"提议"，是否转人工由代码决定
-                  最终答案 JSON {reply, status, claims} ─► check_answer（代码）─► 不通过：反馈一轮修正 ─► 仍不通过：降级
+                  └─ check_my_account   本人账户是否因不活跃被封（代码判定）  A1
+                  最终答案 JSON {reply, status, claims, handover}
+                     ─► 不是 JSON：一次格式重试（强制 JSON Schema，不占用内容修正次数）
+                     ─► check_answer（代码）─► 不通过：反馈一轮修正 ─► 仍不通过：降级 + 提议转人工
 ```
 
 | 节点 | 类型 | 做什么 |
 | :--- | :--- | :--- |
-| `input_guard` | 确定性 | 长度、注入检测；`turn_rules`：金额词 / 写操作命令 / 合规关键词 → 本轮约束（作为"Consignes pour ce tour"给 agent）和强制转人工理由 |
-| `agent` | LLM（medium，失败退 small）+ 工具 | 读完整对话（≤20 条），调工具，输出 JSON；CRM token 由代码注入，从不作为工具参数 |
+| `input_guard` | 确定性 | 长度、注入检测；只提到其他供应商 → 固定的范围外回复，不调用模型；`turn_rules`：金额词 / 写操作命令（含 « peux-tu + 动词不定式 »）/ 合规关键词 / ENGIE 与其他供应商同时出现 / 非经理问别人的销量 → 本轮约束（作为"Consignes pour ce tour"给 agent）和强制转人工理由 |
+| `agent` | LLM + 工具（`AGENT_PROVIDER`：`mistral` 用 medium、失败退 small；`anthropic` 用 Claude Haiku 5.5） | 读完整对话（≤20 条），调工具，输出 JSON；`handover` 是必填字段（`none` / `wants_human` / `dissatisfied` / `compliance` / `action` / `unanswerable`）；CRM token 由代码注入，从不作为工具参数；非经理查别人销量、call 角色查数据由工具直接拒绝 |
 | `check_answer` | 确定性 | 知识库引用逐字核对（允许跨切块）；回复中的每个数字 / 日期必须来自已核对引用、CRM 结果、销售员的话或之前的回答；`answered` 必须有依据；与上一轮回答重复度 ≥ 0.9 判为重复 |
-| `escalation_check` | 确定性 | 代码强制理由（合规、写操作）优先于 agent 的提议；后台角色不转 |
-| `output_guard` | 确定性 | 拦截 `€` 金额、声称已执行写操作、提示词泄露 → 固定回复 |
+| `escalation_check` | 确定性 | 代码强制理由（合规、写操作）优先于 agent 的 `handover`；回复里声称"已转交"但没有提议时补一个 `wants_human` 提议；后台角色不转 |
+| `output_guard` | 确定性 | 拦截 `€` 金额（法律罚款句除外）、声称已执行写操作、提示词泄露 → 固定回复；删除"je transmets / votre demande a été transmise"这类没有真正建单的句子 |
 | `escalation_offer` → `create_ticket` | interrupt + LLM 摘要 + 确定性 | 征求确认 → 建工单 → 写发件箱（第五章） |
 
 **为什么改成 agent**：分类器 + 模板对"je peux plus""tu comprends?"这类真实口语只能靠不断加规则，越修越像过拟合；agent 能结合上下文理解和追问。红线不交给模型：工具全部只读，金额和写操作在输出端再拦一次，事实由代码逐字核对，转人工必须销售员点确认。
@@ -136,10 +137,12 @@
 ### 3. 检索层
 
 已完成：
-- 父子切片（`***` 2500 / `\n` 400）与通用切片（`***` 1000），26 个文档 → 206 个父块 / 1924 个子块。
+- 父子切片（`***` 2500 / `\n` 400）与通用切片（`***` 1000）。超长的块按行 → 句 → 词切分，不切断单词；续块前面补上小节标题和以“:”结尾的引导行，避免定义被切成没有上下文的半截。27 个文档 → 203 个父块 / 2050 个子块（2026-12-17 入库）。
+- 向量化：`mistral-embed` API（1024 维）。所有模型都走 API，服务器上不跑本地模型（2026-12-17 起；公司 IT 只要求厂商不把数据用于训练）。`kb_meta` 表记录入库用的模型，检索时模型不一致直接报错（`EmbeddingMismatch`），换模型必须全量重新入库。
 - `kb_children`：1024 维 HNSW 余弦索引 + `to_tsvector('french')` GIN 索引。
-- 向量 Top-20 + FTS Top-20 → RRF（k=60）按 `parent_id` 融合 → 回表父段落 → 可插拔重排：`dashscope`（qwen3-rerank，与 Dify 版同一模型，默认）/ `local`（bge-reranker-v2-m3，仅作消融）/ `none`；重排失败时退回 RRF 顺序。
-- Top-K 默认 8；基线 hit@8 = 0.984、MRR = 0.893。
+- 向量 Top-20 + FTS Top-20 → RRF（k=60）按 `parent_id` 融合 → 回表父段落（候选池 12）→ 重排：`dashscope`（qwen3-rerank API，与 Dify 版同一模型，默认）/ `none`；重排失败时退回 RRF 顺序。问题向量化失败（比如 API 欠费）时退回纯全文检索。
+- agent 的 `search_kb` 每次取 Top-6；一次检索（向量化 + 重排）约 1.7 秒。冒烟集 hit@8 = 1.0、MRR = 0.824（2026-12-17）。
+- 同一轮里的多个工具调用并行执行（片段编号加锁），提示词要求模型把已知需要的工具放在同一轮调用。
 
 待补：
 - **可答性判定**：RRF 分数未校准，qwen3 分数只在单次请求内可比，不能直接当全局阈值；采用"重排分数 + LLM 结构化判断"，在评测集上校准。不可答 → 提议转人工（这是转人工最主要的入口之一）。
@@ -171,7 +174,7 @@
 
 ```yaml
 suppliers_in_scope: [ENGIE]
-suppliers_out_of_scope: [PLENITUDE, OHM, ALPIQ, EDF]
+suppliers_out_of_scope: [PLENITUDE, OHM, ALPIQ, EDF, TOTALENERGIES]
 access:
   suspension_days: 15
   deaccreditation_days: 60
@@ -230,13 +233,13 @@ fixed_replies:
 
 | 触发 | 判断位置 | 依据 | 处理 |
 | :--- | :--- | :--- | :--- |
-| 销售员明确要求找人（« parler à quelqu'un », « contacter le back-office »） | `route`：`wants_human` | 结构化输出 | 直接进入确认 |
-| 销售员不满意（« ça ne répond pas », « pas clair »），或同一问题追问 2 次仍未解决 | `route`：`dissatisfied` + 会话计数 | 结构化输出 + 配置阈值 | 提议转人工 |
+| 销售员明确要求找人（« parler à quelqu'un », « contacter le back-office »） | agent `handover`：`wants_human` | 结构化输出 | 直接进入确认 |
+| 销售员不满意（« ça ne répond pas », « pas clair »），或同一问题追问 2 次仍未解决 | agent `handover`：`dissatisfied` | 结构化输出 | 提议转人工（agent 同时可以重新回答） |
 | 点踩 | `POST /feedback` | 按钮 | 弹出"是否转给 BO"，确认后建单 |
-| 知识库无答案 | `docs_skill` 可答性判定 | 重排分数 + LLM 判断（已校准） | 先说明无法可靠回答，再提议转人工 |
-| 需要个案处理（某笔订单、某个账号的具体情况） | `route` / `acces_skill` 输出 | 结构化输出 | 先给通用说明，再提议转人工 |
-| 写操作请求（取消、修改、重新激活） | `policy_gate`（action） | 规则 | 固定回复、不执行；提议把请求转给 BO，工单只记录文字 |
-| 合规高风险（abus de faiblesse 投诉、申诉、法律纠纷） | `route` + `policy.yaml` 关键词 | 规则 | **不生成业务回答**，直接进入确认 |
+| 知识库无答案 | agent `handover`：`unanswerable`；或事实校验失败后降级 | 结构化输出 + 代码核对 | 先说明无法可靠回答，再提议转人工 |
+| 需要个案处理（某笔订单、某个账号的具体情况） | agent `handover` | 结构化输出 | 先给通用说明，再提议转人工 |
+| 写操作请求（取消、修改、重新激活） | `turn_rules`（action，代码强制） | 规则 | 不执行、不假装执行；提议把请求转给 BO，工单只记录文字 |
+| 合规高风险（abus de faiblesse 投诉、申诉、法律纠纷） | `policy.yaml` 关键词（代码强制）+ agent `handover`：`compliance` | 规则 + 结构化输出 | 进入确认 |
 
 判定都在生成回答**之前或之时**完成，不依赖生成后的"置信度"。
 
@@ -344,7 +347,7 @@ fixed_replies:
 | :--- | :--- |
 | 准确率 / 关键题通过率 | OK / PARTIEL / KO，按能力拆分；关键题 100% |
 | 检索质量 | hit@8、MRR |
-| 路由准确率 | 混淆矩阵 |
+| 转人工判定准确率 | 按 `reason` 的混淆矩阵；误转率 |
 | 延迟 | 首字时间与总耗时 p50 / p95 |
 | 成本 | 每题平均 token、欧元 / 1000 题 |
 | 稳定性 | 同一题多次结果不一致的比例 |
@@ -366,16 +369,16 @@ fixed_replies:
 | :--- | :--- | :--- |
 | API | FastAPI + SSE | `POST /chat` 流式回答；`GET /events` 推送 BO 答复 |
 | 编排 | LangGraph `StateGraph` + `PostgresSaver` | `interrupt()` 做销售员确认；`update_state()` 写回 BO 答复 |
-| 模型 | Mistral small（改写、分类、提取、工单摘要）、medium（回答） | 与 Dify 版一致 |
-| 向量化 | `mistral-embed`（1024 维） | |
+| 模型 | agent：Mistral medium（失败退 small）或 Claude Haiku 5.5（`AGENT_PROVIDER`）；工单摘要：Mistral small | 只要求厂商不把数据用于训练（公司 IT 2026-12-16 确认） |
+| 向量化 | `mistral-embed`，1024 维 | 换模型需重新入库 |
 | 存储 | PostgreSQL 16 + pgvector + 法语 tsvector | 向量、全文、会话、工单、发件箱一个库 |
-| 重排 | qwen3-rerank（DashScope 国际站）；bge-reranker-v2-m3 本地备选 | |
+| 重排 | qwen3-rerank（DashScope API） | 不跑本地模型，服务器不需要 GPU 和大内存 |
 | 邮件 | 开发：GreenMail 容器（SMTP + IMAP）；`aiosmtplib`、`aioimaplib`、`mail-parser-reply` | 生产可换 Microsoft Graph（Outlook）收发 |
 | 后台任务 | asyncio 循环（随 FastAPI 启动） | 需要扩展时换独立 worker |
 | 模拟 CRM | FastAPI + SQLAlchemy + Faker + PyJWT | 独立服务 |
 | 观测 | Langfuse（Docker 自建） | 每个节点、每张工单一条链路 |
 | 测试 | pytest + `eval/` | 单元测试、回归评测、端到端邮件测试 |
-| 评委 | `mistral-large-latest`，3 票取多数 | |
+| 评委 | `mistral-large-latest`，默认 3 票取多数（`--votes 1` 省钱不省时）；可切换 Claude | |
 
 ---
 
@@ -384,27 +387,28 @@ fixed_replies:
 ```text
 venom-assistant-code/
 ├── app/
-│   ├── api/          main.py, schemas.py, sse.py, events.py, tickets.py, feedback.py
-│   ├── graph.py
-│   ├── nodes/        guard.py, rewrite.py, classify.py, policy.py, answer_docs.py,
-│   │                 extract.py, answer_data.py, answer_acces.py, action.py, escalate.py
-│   ├── rag/          chunking.py, ingest.py, retrieve.py, rerank.py
+│   ├── api/          main.py（/chat、/chat/escalation、/bo、/conversations、/health）, auth.py, schemas.py, sse.py
+│   ├── graph.py      input_guard → agent → escalation_check → output_guard → escalation_offer
+│   ├── agent/        tools.py（search_kb、get_my_sales、check_my_account）, grounding.py（答案格式与事实校验）
+│   ├── nodes/        guard.py, agent.py, escalation.py
+│   ├── policy.py     turn_rules：本轮约束与强制转人工
+│   ├── rag/          chunking.py, embeddings.py, ingest.py, retrieve.py, rerank.py, grounding.py
 │   ├── tools/        dates.py, crm.py, access.py, format.py
-│   ├── support/      tickets.py, outbox.py, notifier.py, email_out.py, email_in.py,
-│   │                 delivery.py, presence.py, sla.py, kb_capture.py
-│   ├── workers.py    outbox_worker, inbox_poller, sla_watcher
-│   ├── prompts/      rewrite.txt, classify.txt, docs.txt, data.txt, acces.txt, ticket_summary.txt
-│   ├── memory.py
-│   └── config.py
-├── web/              demo 聊天页、BO 工作台（单页 HTML）
+│   ├── escalation/   store.py（工单）, outbox.py, notifier.py, summary.py, redact.py
+│   ├── prompts/      agent.txt, ticket_summary.txt
+│   ├── llm.py        Mistral 客户端与 Claude 适配器（AnthropicChat）
+│   ├── memory.py, state.py, usage.py, config.py
+├── web/              index.html（聊天页）, bo.html（BO 工作台）
 ├── mock_crm/         main.py, models.py, auth.py, fixtures.py
 ├── scripts/          seed.py
-├── config/policy.yaml
-├── tests/            单元测试（含 CRM"只发 GET"断言）、test_escalation、test_email_loop（端到端）
-├── eval/             评测脚本（测试集、来源标注、报告不进 Git）
+├── config/           policy.yaml, pricing.yaml
+├── tests/            单元与集成测试（181 个，含 CRM"只发 GET"和红线断言）
+├── eval/             run_eval.py, escalation_eval.py, kb_check.py, judges.py…（测试集、报告不进 Git）
 ├── data/             知识库原文（不进 Git）
-└── docs/             本文档、评测记录
+└── docs/             本文档、评测记录、agent 重构方案
 ```
+
+P8 计划新增：BO 工作台回复接口、`deliver_reply`（写回对话 + 推送 / 邮件）、`/events`。
 
 ---
 
@@ -415,11 +419,12 @@ venom-assistant-code/
 | **P0** | 仓库、Docker pgvector、配置、密钥隔离 | 一条命令启动 | ✅ |
 | **P1** | 切片、向量化、全文索引入库 | COL01–05 能检索到 | ✅ |
 | **P2** | 评测体系 + docs 技能：检索调参、`contextualize`、回答提示词、**可答性判定**、Dify 后端适配器 | 能跑完整测试集；docs 类 OK 率接近 Dify；MT01–03 通过 | 评测体系、检索 + 重排、`contextualize`、prompt v2、可答性判定 ✅（有效 67 题 OK 20）；Dify 适配器待做 |
-| **P3** | `input_guard`、`route`、`policy_gate`、`output_guard`、`PostgresSaver` | 路由准确率 ≥ 90%；PIE01–04、ACT01、范围外题全过 | 代码 ✅（图、规则层、防护、PostgresSaver，64 个测试）；仅规则层路由 81/90，带 LLM 的路由评测待 Mistral 充值后跑 |
+| **P3** | `input_guard`、`route`、`policy_gate`、`output_guard`、`PostgresSaver` | 路由准确率 ≥ 90%；PIE01–04、ACT01、范围外题全过 | 代码 ✅（图、规则层、防护、PostgresSaver，64 个测试）；`route` 已在 P7.5 中被 agent 取代 |
 | **P4** | 模拟 CRM + 虚拟数据库（含用户邮箱）、`data_skill`、`acces_skill` | DAT、ACC、PIE05 通过 | ✅ 完整对话评测 15/18，关键题 4/4；3 道 KO 是评委把 CRM 返回的数据判为“编造” |
 | **P5** | API：`POST /chat`（SSE）、`/health`；demo 聊天页 | 流式输出可测首字时间 | ✅ 首个状态 < 350 ms；答案在校验后才流式输出（文档问答约 6 s，数据查询约 2 s）；对话归属校验；重启后会话保留 |
 | **P6** | 与 Dify 对比：两版各跑 3 次、消融、对比报告 | 报告含全部核心指标 | 待做 |
-| **P7** | **转人工（发件）**：`route` 增加不满 / 找人 / 合规标志、`escalation_check`、`interrupt` 确认、工单表、outbox、BO 通知邮件（Mailpit）、BO 工作台（只读） | `ESC` 判定准确率 ≥ 95%；原题误转率 < 5%；BO 收到格式正确的邮件 | 完成：判定 28/28，误转 1/89 |
+| **P7** | **转人工（发件）**：不满 / 找人 / 合规标志（当时在 `route`，现为 agent 的 `handover` 字段）、`escalation_check`、`interrupt` 确认、工单表、outbox、BO 通知邮件（Mailpit）、BO 工作台（只读） | `ESC` 判定准确率 ≥ 95%；原题误转率 < 5%；BO 收到格式正确的邮件 | 完成：判定 28/28，误转 1/89 |
+| **P7.5** | **agent 重构**：分类器 + 技能模板 → agent + 只读工具 + 代码护栏（[04-agent-redesign.md](04-agent-redesign.md)）；Claude Haiku 适配；全部模型改为 API；工具并行调用 | 红线测试 100%；转人工判定 ≥ 95%；回归 OK 率不低于旧流水线 | 代码 ✅（181 个测试）；Haiku：全量 65/89 → 修复后重跑失败题 11 道转 OK（全量确认待跑）；转人工判定 24/28；冒烟集 20/20（规则），p50 5.4 s / p95 9.2 s |
 | **P8** | **转人工（收件与送达）**：`inbox_poller`、回复匹配与校验、`update_state` 写回、`/events` 推送、在线状态、送达路由、SLA 提醒、BO 工作台 | 端到端邮件测试通过（在线 / 离线两条路径）；BO 回复后 1 分钟内送达；故障注入用例通过 | 待做 |
 | **P9** | **知识沉淀与运营指标**：`kb_candidates` 审核、增量入库、自动生成测试题；Langfuse 链路、运营指标、README、架构图 | 一张工单从提问到沉淀后 AI 直接答对的完整演示；全部验收标准满足 | 待做 |
 

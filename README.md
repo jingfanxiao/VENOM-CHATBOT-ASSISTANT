@@ -1,11 +1,13 @@
 # Venom AI Assistant (code version)
 
 Internal assistant for ENGIE door-to-door sales representatives: knowledge-base answers,
-sales figures and account diagnosis from the CRM, and (next) hand-over to the back-office.
-Built with FastAPI, LangGraph, PostgreSQL + pgvector, Mistral and a read-only mock CRM.
+sales figures and account diagnosis from the CRM, and hand-over to the back-office.
+A tool-calling agent (LangGraph) with read-only tools and code-enforced guards: every quote is
+checked against the knowledge base, every figure needs a source, write operations are never executed.
+Built with FastAPI, LangGraph, PostgreSQL + pgvector, Mistral or Claude, and a read-only mock CRM.
 All CRM data is fictitious (Faker, fixed seed).
 
-Design: [docs/01-architecture.md](docs/01-architecture.md) · evaluation: [docs/03-eval-log.md](docs/03-eval-log.md)
+Design: [docs/01-architecture.md](docs/01-architecture.md) · agent redesign: [docs/04-agent-redesign.md](docs/04-agent-redesign.md) · evaluation: [docs/03-eval-log.md](docs/03-eval-log.md)
 
 ## Run locally
 
@@ -13,9 +15,14 @@ Design: [docs/01-architecture.md](docs/01-architecture.md) · evaluation: [docs/
 
 ```bash
 cd ~/venom-assistant-code
-python3.11 -m venv .venv && .venv/bin/pip install -e ".[dev]"
-cp .env.example .env          # then set MISTRAL_API_KEY and DASHSCOPE_API_KEY yourself
+python3.11 -m venv .venv && .venv/bin/pip install -e ".[dev,claude]"
+cp .env.example .env          # then set MISTRAL_API_KEY, DASHSCOPE_API_KEY (and ANTHROPIC_API_KEY for Claude) yourself
+.venv/bin/python -m app.rag.ingest   # build the knowledge base (needs the db container, step 2 below)
 ```
+
+All models are APIs (no local model): Mistral or Claude for the answers, mistral-embed for the
+embeddings, qwen3-rerank (DashScope) for reranking. Changing the embedding model requires running
+the ingest again.
 
 ### Every time (after a computer restart)
 
@@ -51,6 +58,12 @@ Two terminal windows stay open: one for the mock CRM, one for the assistant.
    cd ~/venom-assistant-code && .venv/bin/uvicorn app.api.main:app --port 8000
    ```
 
+   With Claude Haiku as the answer model:
+
+   ```bash
+   cd ~/venom-assistant-code && AGENT_PROVIDER=anthropic .venv/bin/uvicorn app.api.main:app --port 8000
+   ```
+
 Open http://localhost:8000, pick a test user and ask a question.
 
 - Back-office workbench (hand-over tickets): http://localhost:8000/bo
@@ -76,7 +89,8 @@ cd ~/venom-assistant-code && docker compose stop db mailpit
 | `/health`: database error | Redo steps 1 and 2 |
 | `/health`: crm error | Terminal 1 was closed; redo step 4 |
 | Left panel shows "CRM simulé injoignable" | Same as above |
-| Reply "L'assistant est momentanément indisponible" | Read the logs in terminal 2; usually Mistral credit or network |
+| Reply "L'assistant est momentanément indisponible" | Read the logs in terminal 2; usually API credit (Mistral, Anthropic or DashScope) or network |
+| `EmbeddingMismatch` in the logs | The KB was built with another embedding model: run `python -m app.rag.ingest` again |
 | "Session expirée" | Tokens last 15 minutes; pick the user again in the left panel to log in again |
 | Workbench shows "CRM simulé injoignable" or 404 at login | The back-office user is new: redo step 3 (seed) |
 | Ticket created but no e-mail in Mailpit | `docker compose up -d mailpit`; the outbox retries by itself (30 s, 60 s, 120 s...) |

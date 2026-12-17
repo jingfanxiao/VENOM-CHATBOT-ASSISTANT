@@ -98,7 +98,7 @@ def ingest_directory(
 ) -> dict[str, int]:
     """Read Markdown and PDF files from data_dir, chunk, embed, and store in Postgres."""
     settings = get_settings()
-    if settings.embedding_provider == "mistral" and not settings.mistral_api_key:
+    if not settings.mistral_api_key:
         raise ValueError("MISTRAL_API_KEY is missing in .env")
     model_id = embedding_model_id()
 
