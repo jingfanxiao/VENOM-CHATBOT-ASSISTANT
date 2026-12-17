@@ -17,6 +17,9 @@ class ChatState(TypedDict, total=False):
     # Persisted across turns (checkpointed per conversation)
     messages: Annotated[list[dict[str, str]], keep_recent]
     user: dict[str, Any]  # {"login": ..., "role": "salesman" | "manager" | "call"}
+    # CRM results of earlier turns (A1, S1...): the history keeps only the replies, so without them
+    # the next turn cannot see what an earlier reply was based on (and took it for an invention).
+    crm_memory: dict[str, str]
 
     # Per turn: reset by input_guard at the start of every turn
     query: str

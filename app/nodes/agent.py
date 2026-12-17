@@ -75,13 +75,28 @@ def _emit(label: str) -> None:
         return
 
 
-def turn_note(user: dict[str, Any], constraints: list[str], when: dt.date) -> str:
+MAX_CRM_MEMORY = 4  # A1 and the latest sales results
+
+
+def remember_crm(results: dict[str, str]) -> dict[str, str]:
+    """CRM results kept for the next turns: the account check and the last sales results."""
+    sales = [k for k in results if k.startswith("S")][-(MAX_CRM_MEMORY - 1):]
+    return {k: v for k, v in results.items() if k == "A1" or k in sales}
+
+
+def turn_note(user: dict[str, Any], constraints: list[str], when: dt.date,
+              earlier: dict[str, str] | None = None) -> str:
     role = {"salesman": "vendeur", "manager": "manager d'équipe", "call": "agent du service call"}.get(
         user.get("role", ""), user.get("role", ""))
     lines = [(f"Consignes pour ce tour (application) : interlocuteur {user.get('login', '?')}, profil {role}; "
               f"date du jour {when.strftime('%d/%m/%Y')}.")]
     texts = load_policy()["agent_constraints"]
     lines += [" ".join(texts[key].split()) for key in constraints if key in texts]
+    if earlier:
+        lines.append("Résultats CRM déjà obtenus plus tôt dans cette conversation (vérifiés par l'application, "
+                     "citables comme sources ; appelez de nouveau l'outil seulement si le vendeur demande une "
+                     "autre période ou une mise à jour) :")
+        lines += [f"{label} : " + " / ".join(text.splitlines()) for label, text in earlier.items()]
     return "\n".join(lines)
 
 
@@ -116,10 +131,11 @@ def run_agent(query: str, history: list[dict[str, str]], user: dict[str, Any], c
     """Run the tool loop and the grounding check. Returns the checked answer and flags."""
     settings = get_settings()
     client = client or _get_client()
+    earlier_crm = dict(ctx.crm_results)  # carried over from earlier turns (agent_node)
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": PROMPT_PATH.read_text(encoding="utf-8")},
         *conversation(history, query),
-        {"role": "system", "content": turn_note(user, constraints or [], ctx.today)},
+        {"role": "system", "content": turn_note(user, constraints or [], ctx.today, earlier_crm)},
     ]
     previous = next((m["content"] for m in reversed(history) if m.get("role") == "assistant"), "")
     known = [m.get("content", "") for m in history] + [query]
@@ -153,7 +169,7 @@ def run_agent(query: str, history: list[dict[str, str]], user: dict[str, Any], c
 
         raw = message_text(message)
         data = parse_final(raw)
-        checked = check_answer(data, ctx.passages, ctx.crm_results, known, previous)
+        checked = check_answer(data, ctx.passages, ctx.crm_results, known, previous, earlier_crm)
         if not checked.problems:
             return checked, flags
         flags.append("correction:" + " | ".join(p[:60] for p in checked.problems))
@@ -189,6 +205,7 @@ def agent_node(state: dict[str, Any], runtime: Runtime[ChatContext]) -> dict[str
         constraints.remove("other_seller")  # a manager may ask about a seller of the team
     ctx = ToolContext(token=runtime.context.crm_token if runtime.context else None,
                       role=role, today=today(), other_seller="other_seller" in constraints)
+    ctx.crm_results.update(state.get("crm_memory") or {})  # earlier turns: citable, shown in the turn note
     try:
         checked, flags = run_agent(state["query"], state.get("messages") or [], user, ctx,
                                    constraints=constraints)
@@ -209,6 +226,7 @@ def agent_node(state: dict[str, Any], runtime: Runtime[ChatContext]) -> dict[str
         "tool_calls": ctx.calls,
         "handover": handover,
         "agent_flags": flags,
+        "crm_memory": remember_crm(ctx.crm_results),
     }
 
 

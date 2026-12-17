@@ -136,3 +136,45 @@ def test_postgres_checkpointer_survives_new_graph(llm: FakeLLM) -> None:
     state = chat(build_graph(saver), conversation, "Et pour le gaz ?", USER)
     assert len(state["messages"]) == 4
     saver.delete_thread(conversation)
+
+
+# --- the account check of turn 1 stays visible in turn 2 (front-end report, Okta code) -----
+
+class AccountCrm:
+    def get_access(self, token: str) -> dict[str, Any]:
+        return {"date_quiz": "2026-01-01", "derniere_vente": "2026-12-14"}
+
+
+def test_crm_result_of_an_earlier_turn_is_shown_and_citable(llm: FakeLLM, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tools_module, "get_crm", lambda: AccountCrm())
+    llm.script = [
+        tool("check_my_account"),
+        final("Votre compte est actif.", claims=[{"source": "A1"}]),
+        # turn 2: no new CRM call, the answer cites the result of turn 1
+        final("Votre compte est actif : le problème vient donc de l'e-mail.", claims=[{"source": "A1"}]),
+    ]
+    graph = build_graph(InMemorySaver())
+    first = chat(graph, "okta", "je peux pas recevoir le code de vérification pour okta", USER, crm_token="tok")
+    assert "A1" in first["crm_memory"]
+    second = chat(graph, "okta", "bah oui mon adresse mail", USER, crm_token="tok")
+    note = llm.requests[-1]["messages"][-1]["content"]
+    assert "Résultats CRM déjà obtenus" in note and "A1 : statut du compte : actif" in note
+    assert second["answer_status"] == "answered" and second["agent_flags"] == []
+    assert second["crm_memory"] == first["crm_memory"]  # kept for the next turns
+
+
+def test_an_earlier_crm_result_does_not_ground_an_uncited_answer() -> None:
+    from app.agent.grounding import check_answer
+
+    earlier = {"A1": "statut du compte : actif"}
+    data = {"reply": "Il faut contacter le support Okta.", "status": "answered", "claims": []}
+    assert any("must rest on" in p for p in check_answer(data, [], dict(earlier), [], "", earlier).problems)
+    fresh = {"A1": "statut du compte : suspendu"}  # called again this turn
+    assert not any("must rest on" in p for p in check_answer(data, [], fresh, [], "", earlier).problems)
+
+
+def test_crm_memory_keeps_the_account_and_the_last_sales() -> None:
+    from app.nodes.agent import remember_crm
+
+    results = {"A1": "a", "S1": "1", "S2": "2", "S3": "3", "S4": "4"}
+    assert remember_crm(results) == {"A1": "a", "S2": "2", "S3": "3", "S4": "4"}

@@ -104,8 +104,11 @@ def similarity(a: str, b: str) -> float:
 
 
 def check_answer(data: dict[str, Any] | None, passages: list[dict[str, Any]], crm_results: dict[str, str],
-                 known_texts: list[str], previous_answer: str = "") -> Checked:
-    """``known_texts``: the seller's messages and earlier answers of the conversation."""
+                 known_texts: list[str], previous_answer: str = "",
+                 earlier_crm: dict[str, str] | None = None) -> Checked:
+    """``known_texts``: the seller's messages and earlier answers of the conversation.
+    ``earlier_crm``: CRM results carried over from earlier turns; citable, but they do not make
+    an uncited answer grounded (only a CRM call of this turn does)."""
     if data is None:
         return Checked("", "unanswerable", problems=["the final answer is not the JSON object asked for"])
     reply = str(data.get("reply") or "").strip()
@@ -146,7 +149,8 @@ def check_answer(data: dict[str, Any] | None, passages: list[dict[str, Any]], cr
             f"these figures or dates have no source in this turn: {', '.join(unsupported)}. Only write figures "
             "that appear in a quoted passage or a CRM result; otherwise remove them")
 
-    if status in ("answered", "partial") and not result.evidence and not cited_crm and not crm_results:
+    fresh_crm = [k for k, v in crm_results.items() if (earlier_crm or {}).get(k) != v]
+    if status in ("answered", "partial") and not result.evidence and not cited_crm and not fresh_crm:
         result.problems.append(
             "an answer must rest on a quoted passage (claims with a K source) or a CRM result. Search the "
             "knowledge base, or say that you did not find the information (status unanswerable)")

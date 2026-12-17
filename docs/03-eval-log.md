@@ -622,3 +622,26 @@ The smoke questions mostly need a single search, so the gain shows on multi-step
 | "plus accès à Partner Co, compte suspendu ?" | | 5.7 s: account + search in one parallel round, 1.65 s |
 
 Most of the remaining time is the 2 to 3 Haiku calls per turn (about 2 s each).
+
+### Follow-up turn that disowned the previous answer (front-end report, 2026-12-17)
+
+Turn 1 "je peux pas recevoir le code de vérification pour okta" was answered correctly
+(check_my_account + search_kb). Turn 2 "bah ui mon adresse mail" got: "I must correct my previous
+answer: I did not check your account and did not source the procedure", then the 15 / 60-day rules
+and a question about the seller's last sale date. No grounding flag: the model did it on its own.
+
+Cause: the history keeps only the replies, not the tool results, and the prompt said every fact must
+come from a tool result of this turn. Turn 2 saw a claim about the account with no result behind it
+and took it for an invention.
+
+Fix:
+- `crm_memory` in the conversation state keeps A1 and the last sales results; the next turn shows them
+  in the turn note and may cite them. They do not ground an uncited answer (only a CRM call of the
+  current turn does).
+- Prompt: earlier replies were checked before sending, never apologise for them; a short reply to a
+  question continues the procedure from that step; never ask the seller for what a tool gives.
+- Tests: graph test over two turns, grounding test, memory size (184 tests).
+
+Live replay with Haiku, twice: turn 2 no longer disowns turn 1 or asks for the date, and continues
+with the mailbox checks, then the manager and the back-office (one replay also offered a hand-over).
+Turn 2 took 8 to 9 s.
