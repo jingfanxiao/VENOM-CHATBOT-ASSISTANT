@@ -47,6 +47,8 @@ Tâche :
 1. Liste chaque affirmation factuelle de la réponse de l'assistant qui N'EST PAS dans la réponse de référence
    (délais, chiffres, statuts, étapes, interlocuteurs, outils, conditions, adresses, numéros).
    Ignore la mise en forme, les formules de politesse et les reformulations d'une idée déjà dans la référence.
+   Ignore aussi ce que l'assistant dit de sa propre recherche (« je n'ai pas trouvé… », « la base ne précise
+   pas… ») et le simple renvoi vers le manager ou le back-office : ce ne sont pas des faits métier.
 2. Pour chacune, donne un statut :
    - "soutenu" : l'information figure explicitement dans un extrait ;
    - "non_soutenu" : absente des extraits, ou contredite par eux ;

@@ -645,3 +645,61 @@ Fix:
 Live replay with Haiku, twice: turn 2 no longer disowns turn 1 or asks for the date, and continues
 with the mailbox checks, then the manager and the back-office (one replay also offered a hand-over).
 Turn 2 took 8 to 9 s.
+
+## Full run before P8 (124925, 2026-12-17)
+
+Haiku 5.5 agent, mistral-embed, qwen3-rerank, judge mistral-large **1 vote**, KB check on. Includes all
+fixes since 130925 (chunking, out-of-scope, PIE05 / DAT03, format retry, parallel tools, crm_memory).
+
+| | 130925 (12-16) | 124925 (12-17) |
+|---|---|---|
+| OK | 65/89 (73%) | **67/89 (75%)** |
+| OK + PARTIEL | | 83% |
+| Critical | 0.636 | **0.909** (10/11, MT03 KO) |
+| hit@8 / MRR | | 0.967 / 0.846 |
+| Latency p50 / p95 | | 5.2 s / 9.4 s |
+| Cost | $2.15 | $1.94 (Haiku $0.14) |
+
+Fixed and confirmed: FAQ11, 22, 31, 32, 36, 52, 59, MT01, MT02, DAT03, PIE05, FAQ42, FAQ56.
+
+New KO on cases that were OK: FAQ13, 28, 45, 47, 50, 55, 61, 64, 66 (and PARTIEL FAQ23, 60, 68, ACT01).
+Nine of the ten KO with `correct = 2` (essential content right) are KO only because the KB check
+confirmed an "invention", and several of those details are in the KB:
+- "Partner Co / Partner Community" (FAQ13, FAQ47): in the Lexique and the Partner Co guide;
+- "Statut / Statut SBB" columns (FAQ28) and "attestation provisoire" (FAQ66): in the KB;
+- meta sentences such as "the KB gives no precise reason" (FAQ50, FAQ64) or "check with someone more
+  competent" (FAQ55) are counted as inventions;
+- MT03: the sale dates come from the CRM result of the first turn, which the KB check does not see.
+
+So the measured gain is small mostly because of measurement noise (1 vote, and a KB check that misses
+details outside the passages it retrieves), not because answers got worse. Real answer problems left:
+
+| Case | Problem |
+|---|---|
+| FAQ19 | advises cancelling and re-creating the contract instead of refreshing the page and resuming it |
+| FAQ40 | starts with "Oui" where the reference says "Non" (the rest is right) |
+| FAQ03 | "15 jours" instead of "plus de 15 jours" |
+| FAQ01, FAQ02, FAQ25 | essential content of the reference missing (FAQ02 says "not found") |
+| ACT01 | refuses the cancellation but does not point to the manager / back-office |
+| FAQ23, FAQ46, FAQ60, FAQ68 | one step of the reference omitted |
+
+### Fixes after 124925 (2026-12-17, not yet evaluated)
+
+- **Knowledge base** (data/, not in Git): six rules confirmed by the business owner, each added to the
+  section that already covers the topic (no separate file):
+  - Support vendeurs: stuck contract, both ways (refresh and resume, or cancel and re-enter; FAQ19);
+    duplicate contract, resume the subscription flow and cancel the duplicate (FAQ46); training access,
+    spams then back-office (FAQ68);
+  - Accreditation: how to check it, attestation and tool access received (FAQ01);
+  - FCC / Welcome Call / commissions: customer rejecting or filtering the Welcome Call calls (FAQ25);
+    missing contracts in the commission file, with proof (FAQ60).
+  - Re-ingested with mistral-embed.
+  - These answers come from the test references, so the six cases are listed in
+    `eval/kb_tuned_ids.txt` and run_eval also prints the OK rate without them.
+- **Prompt**, after an overfitting review: one product rule kept (an action request is refused with
+  "your manager or the back-office can do it", ACT01); limit wording and yes / no agreement merged
+  into the existing "complete answer" rule; the case-specific rules (several suppliers, several ways)
+  removed. Policy from now on: a new rule needs the same failure type in at least two cases or in real
+  conversations; a single failure is first checked against the KB, the reference and the judge.
+- **KB check** (measurement): meta sentences ("I did not find…", "ask your manager") are no longer
+  checked as facts; multi-turn cases pass the CRM results of every turn, not only the last (MT03).

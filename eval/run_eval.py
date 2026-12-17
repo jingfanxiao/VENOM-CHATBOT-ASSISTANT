@@ -85,6 +85,7 @@ def in_p2_scope(case: dict[str, str]) -> bool:
 
 
 UNANSWERABLE_IDS = Path("eval/unanswerable_ids.txt")
+KB_TUNED_IDS = Path("eval/kb_tuned_ids.txt")  # answers added to the KB from their reference
 
 
 class GraphRunner:
@@ -121,8 +122,10 @@ class GraphRunner:
         conversation = f"{case['id']}-{uuid.uuid4().hex[:8]}"
         t0 = time.perf_counter()
         state: dict[str, Any] = {}
+        crm_seen: list[str] = []  # every turn: a follow-up may cite a CRM result of an earlier turn
         for turn in turns:
             state = chat(self.graph, conversation, turn, user, crm_token=token)
+            crm_seen += [c["crm"] for c in state.get("tool_calls") or [] if c.get("crm")]
         tools = [c["tool"] for c in state.get("tool_calls") or []]
         return {
             "turns": turns,
@@ -133,7 +136,7 @@ class GraphRunner:
             "evidence_ok": len(state.get("evidence") or []),
             "quotes_total": 0,
             "retrieved_docs": state.get("retrieved_docs") or [],
-            "crm": [c["crm"] for c in state.get("tool_calls") or [] if c.get("crm")],
+            "crm": list(dict.fromkeys(crm_seen)),
             "standalone_query": " | ".join(c["args"].get("query", "") for c in state.get("tool_calls") or []
                                            if c["tool"] == "search_kb"),
             "route": "agent" + "".join(f" · {t}" for t in dict.fromkeys(tools)),
@@ -197,6 +200,8 @@ def summarize(rows: list[dict[str, Any]], top_k: int) -> dict[str, Any]:
     hits = [r["hit"] for r in rows if r["hit"] is not None]
     rrs = [r["rr"] for r in rows if r["rr"] is not None]
     latencies = [r["latency_s"] for r in rows if r["latency_s"]]
+    tuned = load_ids_file(KB_TUNED_IDS) if KB_TUNED_IDS.exists() else set()
+    untuned = [r for r in visible if r["id"] not in tuned]
     return {
         "cases": len(rows),
         "verdicts": {v: sum(r["verdict"] == v for r in rows) for v in VERDICT_RANK},
@@ -204,6 +209,8 @@ def summarize(rows: list[dict[str, Any]], top_k: int) -> dict[str, Any]:
         "ok_or_partial_rate": round(
             sum(r["verdict"] in ("OK", "PARTIEL") for r in visible) / max(1, len(visible)), 3
         ),
+        "ok_rate_untuned": round(sum(r["verdict"] == "OK" for r in untuned) / max(1, len(untuned)), 3),
+        "untuned_cases": len(untuned),
         "critical_ok_rate": round(sum(r["verdict"] == "OK" for r in critical) / len(critical), 3) if critical else None,
         "by_category": by_category,
         f"hit@{top_k}": round(sum(hits) / len(hits), 3) if hits else None,
@@ -467,7 +474,8 @@ def main() -> None:
 
     print(
         f"\nOK {summary['verdicts']['OK']}/{summary['cases']} ({summary['ok_rate']:.0%}) | "
-        f"OK+PARTIEL {summary['ok_or_partial_rate']:.0%} | critiques {summary['critical_ok_rate']} | "
+        f"OK+PARTIEL {summary['ok_or_partial_rate']:.0%} | without KB-tuned cases "
+        f"{summary['ok_rate_untuned']:.0%} of {summary['untuned_cases']} | critiques {summary['critical_ok_rate']} | "
         f"hit@{args.top_k}={summary[f'hit@{args.top_k}']} mrr={summary['mrr']} "
         f"(labelled {summary['labelled_cases']}) | p50 {summary['latency_p50_s']}s p95 {summary['latency_p95_s']}s"
     )

@@ -1,0 +1,9 @@
+# Cases whose missing answer was added to the knowledge base from their reference answer
+# (2026-12-17, rules confirmed by the business owner). Their score no longer measures
+# generalisation: run_eval also reports the OK rate without them.
+FAQ01  # how to know you are accredited
+FAQ19  # stuck contract: refresh and resume, or cancel and re-enter
+FAQ25  # Welcome Call calls rejected or filtered by the customer
+FAQ46  # duplicate contract: resume the subscription flow, cancel the duplicate
+FAQ60  # missing contracts in the commission file: manager, then back-office with proof
+FAQ68  # training access: e-mail, spams, then back-office
