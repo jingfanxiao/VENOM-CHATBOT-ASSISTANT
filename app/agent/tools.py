@@ -29,6 +29,9 @@ class SearchKb(BaseModel):
     """Search the ENGIE / Venom knowledge base."""
 
     query: str = Field(..., min_length=3, max_length=400)
+    include_past: bool = Field(False, description=(
+        "true only when the seller asks about something that is over: a past challenge, an earlier "
+        "boost week, a past period. Otherwise finished challenges and offers are left out."))
 
 
 class GetMySales(BaseModel):
@@ -106,6 +109,7 @@ class ToolContext:
     passages: list[dict[str, Any]] = field(default_factory=list)  # K1..Kn, in order
     crm_results: dict[str, str] = field(default_factory=dict)  # S1 / A1 -> text the model saw
     calls: list[dict[str, Any]] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)  # texts made by code (validity periods): figures allowed
     # Tools of one round run in parallel threads: the slow part (search, CRM) runs outside the
     # lock, the numbering of K / S labels and the call log inside it.
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
@@ -167,8 +171,10 @@ def get_retriever() -> Any:
 
 
 def _search_kb(args: SearchKb, ctx: ToolContext) -> dict[str, Any]:
-    docs = (ctx.retriever or get_retriever()).retrieve(query=args.query, top_k=ctx.top_k)
+    current_on = None if args.include_past else ctx.today
+    docs = (ctx.retriever or get_retriever()).retrieve(query=args.query, top_k=ctx.top_k, current_on=current_on)
     found: dict[str, str] = {}
+    periods: dict[str, str] = {}
     with ctx.lock:
         known = {p["parent_id"]: p["id"] for p in ctx.passages}
         for doc in docs:
@@ -180,9 +186,34 @@ def _search_kb(args: SearchKb, ctx: ToolContext) -> dict[str, Any]:
                                  "content": doc.content, "score": doc.score})
             known[doc.parent_id] = label
             found[label] = doc.content
+    for label in found:
+        period = validity_note(next(d for d in docs if known.get(d.parent_id) == label).metadata, ctx.today)
+        if period:
+            periods[label] = period
+    if periods:
+        with ctx.lock:
+            ctx.notes.extend(periods.values())
     if not found:
         return {"passages": {}, "note": "no passage found"}
+    if periods:  # say it in the reply: a finished challenge is not presented as current
+        return {"passages": found, "periods": periods}
     return {"passages": found}
+
+
+def validity_note(metadata: dict[str, Any], today: dt.date) -> str:
+    """'finished on 15/12/2026' / 'upcoming, from 01/01/2027' / 'valid until ...' for dated documents."""
+    start, end = metadata.get("valid_from"), metadata.get("valid_until")
+    if not (start or end):
+        return ""
+    def fr(iso: str) -> str:
+        return dt.date.fromisoformat(iso).strftime("%d/%m/%Y")
+
+    if end and end < today.isoformat():
+        return f"finished on {fr(end)} (valid from {fr(start)})" if start else f"finished on {fr(end)}"
+    if start and start > today.isoformat():
+        return f"upcoming, valid from {fr(start)}" + (f" to {fr(end)}" if end else "")
+    return f"current, valid until {fr(end)}" if end else ""
+
 
 
 def _get_my_sales(args: GetMySales, ctx: ToolContext) -> dict[str, Any]:

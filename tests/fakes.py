@@ -54,7 +54,7 @@ class FakeRetriever:
                      for i, (name, content) in enumerate(passages)]
         self.queries: list[str] = []
 
-    def retrieve(self, query: str, top_k: int = 8) -> list[RetrievedDocument]:
+    def retrieve(self, query: str, top_k: int = 8, current_on: Any = None) -> list[RetrievedDocument]:
         self.queries.append(query)
         return self.docs[:top_k]
 

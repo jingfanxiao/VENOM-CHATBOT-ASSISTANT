@@ -1,12 +1,14 @@
 """Knowledge base ingestion pipeline into PostgreSQL + pgvector with French FTS."""
 
 import argparse
+import datetime as dt
 import fnmatch
 import json
 from pathlib import Path
 from typing import Literal
 
 import sqlalchemy as sa
+import yaml
 from pypdf import PdfReader
 from sqlalchemy import text
 
@@ -15,6 +17,22 @@ from app.rag.chunking import ParentChunk, chunk_markdown
 from app.rag.embeddings import EMBEDDING_DIM, embed, embedding_model_id, to_pgvector
 
 SUPPORTED_EXTENSIONS = {".md", ".pdf"}
+VALIDITY_PATH = Path(__file__).resolve().parents[2] / "config" / "kb_validity.yaml"
+
+
+def load_validity(path: Path = VALIDITY_PATH) -> dict[str, dict[str, str]]:
+    """File name -> {"valid_from", "valid_until"} (ISO dates) for documents valid for a period."""
+    if not path.exists():
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    for name, period in (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).items():
+        entry = {}
+        for key, field in (("from", "valid_from"), ("until", "valid_until")):
+            value = (period or {}).get(key)
+            if value:
+                entry[field] = (value if isinstance(value, dt.date) else dt.date.fromisoformat(str(value))).isoformat()
+        out[name] = entry
+    return out
 
 
 def init_db(engine: sa.Engine) -> None:
@@ -128,6 +146,7 @@ def ingest_directory(
 
     total_parents = 0
     total_children = 0
+    validity = load_validity()
 
     for file_path in kb_files:
         rel_name = str(file_path.relative_to(data_dir))
@@ -143,6 +162,12 @@ def ingest_directory(
         if not parents:
             print(f"Skipped empty file: {rel_name}")
             continue
+        period = validity.get(file_path.name, {})
+        if period:  # on parents and children: the search filters children before fusion
+            for parent in parents:
+                parent.metadata.update(period)
+                for child in parent.children:
+                    child.metadata.update(period)
 
         all_child_texts = [
             child.content for parent in parents for child in parent.children

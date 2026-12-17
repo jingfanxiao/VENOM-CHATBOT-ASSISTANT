@@ -169,7 +169,7 @@ def run_agent(query: str, history: list[dict[str, str]], user: dict[str, Any], c
 
         raw = message_text(message)
         data = parse_final(raw)
-        checked = check_answer(data, ctx.passages, ctx.crm_results, known, previous, earlier_crm)
+        checked = check_answer(data, ctx.passages, ctx.crm_results, known + ctx.notes, previous, earlier_crm)
         if not checked.problems:
             return checked, flags
         flags.append("correction:" + " | ".join(p[:60] for p in checked.problems))

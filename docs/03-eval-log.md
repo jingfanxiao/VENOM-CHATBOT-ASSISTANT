@@ -703,3 +703,40 @@ details outside the passages it retrieves), not because answers got worse. Real 
   conversations; a single failure is first checked against the KB, the reference and the judge.
 - **KB check** (measurement): meta sentences ("I did not find…", "ask your manager") are no longer
   checked as facts; multi-turn cases pass the CRM results of every turn, not only the last (MT03).
+
+## Dated documents: finished challenges left out (2026-12-17)
+
+Four KB documents are only valid for a period (boost weeks in September and October, the Halloween
+challenge, the Christmas challenge ending on 2026-12-15). They were still retrieved as if current.
+
+- `config/kb_validity.yaml`: file name → `from` / `until`; written into the parent and child metadata at
+  ingestion.
+- Retrieval: `current_on` leaves out children whose `valid_until` is before that date, in both the
+  vector and the full-text query (before fusion, so the pool is not filled with finished documents).
+- `search_kb` passes today's date unless the model sets `include_past` (the seller asks about something
+  over). Dated passages come back with a `periods` note ("finished on 15/12/2026", "upcoming, valid
+  from ..."); the dates of that note may be written in the reply.
+- The evaluation's KB check retrieves without a date: a finished document still counts as KB content.
+
+Live check (2026-12-17, Haiku): "Il y a un challenge en ce moment ?" → one search, no finished challenge,
+points to the challenge rules in the CRM. "C'était quoi les règles du challenge de Noël ?" → the model
+set `include_past` and said the challenge is over.
+
+Then two problems on the prize questions:
+
+1. **Euro guard.** The Christmas answer was replaced by the "no commission amount" reply: the output
+   guard blocked every euro amount, and the prizes are in euros. Business decision (2026-12-17):
+   challenge prizes are not pay and may be stated. `prize_terms` / `pay_terms` in `policy.yaml`: a
+   reply about a prize that names no pay term lets its amounts through (a ranking line such as
+   "Top 1 à 3 : 500 euros" names no prize itself); a sentence naming commission, rémunération,
+   barème, salaire or paie is still blocked. On input, "combien je gagne au challenge" is no longer a
+   compensation question. The prompt says prizes are not pay.
+2. **Rule tables vs the figure check** (same failure on two cases, Christmas and Halloween, so a
+   mechanism fix rather than a prompt rule). Every figure had to be in a quote, and a points or prize
+   table has dozens. A reply segment is now supported when it restates a passage the answer cites:
+   word for word with punctuation and case aside ("1er : 350"), or one line of it with all the
+   segment's figures and content words ("1 vente duale = 2 points"). A swapped figure ("1er : 300",
+   "Top 1 à 3 : 300 euros") is still rejected; an uncited passage still counts for nothing.
+
+Live replay (Haiku): Halloween prizes and Christmas rules both answered on the first attempt with no
+correction, marked as finished; a commission question is still refused. 193 tests.

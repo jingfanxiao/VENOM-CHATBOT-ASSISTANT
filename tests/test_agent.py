@@ -357,10 +357,10 @@ def test_overload_detection_covers_anthropic_errors() -> None:
 # --- speed: tool calls of one round run in parallel ----------------------------------------
 
 class SlowRetriever(FakeRetriever):
-    def retrieve(self, query: str, top_k: int = 8) -> list[Any]:
+    def retrieve(self, query: str, top_k: int = 8, current_on: Any = None) -> list[Any]:
         import time
         time.sleep(0.3)
-        docs = super().retrieve(query, top_k)
+        docs = super().retrieve(query, top_k, current_on)
         return docs[:1] if query == "délai de rétractation" else docs  # first query: 1 passage; second: 2
 
 
@@ -382,3 +382,35 @@ def test_tool_calls_of_one_round_run_in_parallel_with_consistent_labels() -> Non
     shared = next(iter(outputs[0]["passages"]))
     assert shared in outputs[1]["passages"]
     assert len(c.calls) == 2
+
+
+# --- rule tables: a row restated from a cited passage needs no quote of its own ----------------
+
+TABLE = ("**Objectif 01 : OE**\n- 1 vente électricité = 1 point\n- 1 vente duale = 2 points\n"
+         "- Minimum 20 points sur la période pour être éligible.\n- Top 1 à 3 : 500 euros\n- Top 4 à 7 : 300 euros")
+
+
+def test_table_rows_from_a_cited_passage_are_supported() -> None:
+    passages = [{"id": "K1", "content": TABLE, "parent_id": 1, "source_file": "Noel.md", "score": 1.0}]
+    claims = [{"source": "K1", "quote": "Minimum 20 points sur la période pour être éligible."}]
+    good = {"reply": "Barème : 1 vente électricité = 1 point, 1 vente duale = 2 points. "
+                     "Minimum 20 points sur la période pour être éligible.\n- Top 1 à 3 : 500 euros",
+            "status": "answered", "claims": claims}
+    assert check_answer(good, passages, {}, []).problems == []
+    swapped = {**good, "reply": "Barème : 1 vente électricité = 2 points. Minimum 20 points sur la période."}
+    assert any("2" in p for p in check_answer(swapped, passages, {}, []).problems)  # wrong row
+    wrong_rank = {**good, "reply": "Minimum 20 points.\n- Top 1 à 3 : 300 euros"}
+    assert any("300" in p for p in check_answer(wrong_rank, passages, {}, []).problems)
+    uncited = {**good, "claims": []}
+    assert check_answer(uncited, passages, {}, []).problems  # rows count only from a cited passage
+
+
+def test_ranking_items_copied_from_a_cited_passage_are_supported() -> None:
+    venom = "Second tableau :\n- 1er : 350 ; 2e : 300 ; 3e : 250\n- 6e à 10e : 100 chacun"
+    passages = [{"id": "K1", "content": venom, "parent_id": 1, "source_file": "Halloween.md", "score": 1.0}]
+    claims = [{"source": "K1", "quote": "6e à 10e : 100 chacun"}]
+    ok = {"reply": "Second tableau : 1er : 350 ; 2e : 300 ; 3e : 250 ; 6e à 10e : 100 chacun.",
+          "status": "answered", "claims": claims}
+    assert check_answer(ok, passages, {}, []).problems == []
+    wrong = {**ok, "reply": "1er : 300 ; 2e : 350 ; 6e à 10e : 100 chacun."}
+    assert check_answer(wrong, passages, {}, []).problems  # 1er : 300 is not in the passage

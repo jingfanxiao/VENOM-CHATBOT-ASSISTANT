@@ -1,0 +1,8 @@
+# Knowledge-base documents that are valid only for a period (challenges, boost weeks).
+# Key: file name in data/ (without the folder). Dates are inclusive (YYYY-MM-DD).
+# After `until`, search_kb leaves the document out unless the seller asks about the past;
+# before `from`, it is shown as upcoming. Applied at ingestion: re-ingest after a change.
+"Semaine Boost ENGIE Pluxee (21-26 sept 2026).md": {from: 2026-09-21, until: 2026-09-26}
+"Semaine Boost ENGIE prolongation (28 sept - 3 oct 2026).md": {from: 2026-09-28, until: 2026-10-03}
+"Challenge Vendeur ENGIE Halloween (5-31 oct 2026).md": {from: 2026-10-05, until: 2026-10-31}
+"Challenge de Noel 2026 (1-15 decembre).md": {from: 2026-12-01, until: 2026-12-15}

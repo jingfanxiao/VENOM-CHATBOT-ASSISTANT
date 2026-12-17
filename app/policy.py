@@ -52,9 +52,15 @@ def compliance_keywords_found(text: str, policy: dict[str, Any] | None = None) -
     return [k for k in policy["escalation"]["compliance_keywords"] if fold(k) in folded]
 
 
+def names_prize(text: str, policy: dict[str, Any] | None = None) -> bool:
+    """A challenge prize and no pay term: its amount may be stated (prizes are not pay)."""
+    policy = policy or load_policy()
+    return _any_phrase(text, policy["prize_terms"]) and not _any_phrase(text, policy["pay_terms"])
+
+
 def names_compensation(text: str, policy: dict[str, Any] | None = None) -> bool:
     policy = policy or load_policy()
-    return _any_phrase(text, policy["compensation_terms"])
+    return _any_phrase(text, policy["compensation_terms"]) and not names_prize(text, policy)
 
 
 def asks_what_to_do(text: str, policy: dict[str, Any] | None = None) -> bool:

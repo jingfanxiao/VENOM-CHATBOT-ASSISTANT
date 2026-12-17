@@ -92,6 +92,46 @@ def _number_atoms(text: str) -> set[str]:
     return set(re.findall(r"\d+", text))
 
 
+SEGMENT = re.compile(r"\n|[,;]\s|\.\s")  # a table row, or an item of a row the model put on one line
+CONTENT_WORD = re.compile(r"[a-z]{4,}")
+
+
+def _tokens(text: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", fold(text)))
+
+
+def _row_supported(segment: str, passages: list[str]) -> bool:
+    """A reply segment that restates a cited passage:
+    - word for word, punctuation and case aside ("1er : 350" in "1er : 350 ; 2e : 300"), or
+    - one line of it with all the segment's figures and content words (4+ letters): "1 vente duale
+      = 2 points" matches the row "- 1 vente duale = 2 points".
+    "Top 1 à 3 : 300 euros" matches neither "Top 1 à 3 : 500 euros" nor "Top 4 à 7 : 300 euros"."""
+    atoms = _number_atoms(LIST_MARKER.sub(" ", segment))
+    if not atoms:
+        return False
+    tokens = _tokens(segment)
+    if len(tokens.split()) >= 2 and any(f" {tokens} " in f" {_tokens(p)} " for p in passages):
+        return True
+    content = set(CONTENT_WORD.findall(fold(segment)))
+    if not content:
+        return False
+    for passage in passages:
+        for line in passage.splitlines():
+            if atoms <= _number_atoms(line) and content <= set(CONTENT_WORD.findall(fold(line))):
+                return True
+    return False
+
+
+def rows_supported(reply: str, unsupported: list[str], passages: list[str]) -> list[str]:
+    """The figures still unsupported once table rows restated from cited passages are accepted."""
+    rescued: set[str] = set()
+    for segment in SEGMENT.split(reply):
+        segment = segment.strip(" -*•\t").replace("**", "")
+        if _row_supported(segment, passages):
+            rescued |= {n for n in unsupported if _number_atoms(n) <= _number_atoms(segment)}
+    return [n for n in unsupported if n not in rescued]
+
+
 def words(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9]+", fold(text)))
 
@@ -144,6 +184,9 @@ def check_answer(data: dict[str, Any] | None, passages: list[dict[str, Any]], cr
     for text in [*(e["quote"] for e in result.evidence), *crm_results.values(), *known_texts]:
         allowed |= _number_atoms(text)
     unsupported = sorted(n for n in numbers(reply) if not _number_atoms(n) <= allowed)
+    if unsupported:  # rule tables (points, prizes): a row restated from a passage the answer cites
+        cited = [by_id[f"K{e['doc']}"]["content"] for e in result.evidence if f"K{e['doc']}" in by_id]
+        unsupported = rows_supported(reply, unsupported, cited)
     if unsupported:
         result.problems.append(
             f"these figures or dates have no source in this turn: {', '.join(unsupported)}. Only write figures "

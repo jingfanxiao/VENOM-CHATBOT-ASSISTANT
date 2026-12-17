@@ -5,6 +5,7 @@ French full-text search alone: fewer synonyms found, but the assistant keeps ans
 """
 
 import argparse
+import datetime as dt
 import logging
 from typing import Any
 
@@ -17,6 +18,10 @@ from app.rag.rerank import BaseReranker, RetrievedDocument, get_reranker
 
 RRF_K = 60
 logger = logging.getLogger(__name__)
+
+
+# Documents still valid on :today (documents without validity are always kept).
+CURRENT_ONLY = "WHERE (metadata->>'valid_until') IS NULL OR (metadata->>'valid_until') >= :today"
 
 
 class EmbeddingMismatch(RuntimeError):
@@ -107,36 +112,40 @@ class HybridRetriever:
             logger.warning("query embedding failed, full-text search only: %s", str(exc)[:200])
             return None
 
-    def _vector_search(self, conn: sa.Connection, vec_literal: str) -> list[dict[str, Any]]:
+    def _vector_search(self, conn: sa.Connection, vec_literal: str,
+                       current_on: dt.date | None = None) -> list[dict[str, Any]]:
         """Retrieve top child candidates by cosine distance."""
         rows = conn.execute(
             text(
-                """
+                f"""
                 SELECT id, parent_id, source_file, content,
                        1 - (embedding <=> CAST(:qvec AS vector)) AS similarity
                 FROM kb_children
+                {CURRENT_ONLY if current_on else ""}
                 ORDER BY embedding <=> CAST(:qvec AS vector)
                 LIMIT :limit;
                 """
             ),
-            {"qvec": vec_literal, "limit": self.candidate_k},
+            {"qvec": vec_literal, "limit": self.candidate_k, "today": (current_on or dt.date.min).isoformat()},
         ).mappings()
         return [dict(r) for r in rows]
 
-    def _fts_search(self, conn: sa.Connection, query: str) -> list[dict[str, Any]]:
+    def _fts_search(self, conn: sa.Connection, query: str,
+                    current_on: dt.date | None = None) -> list[dict[str, Any]]:
         """Retrieve top child candidates by PostgreSQL French full-text search."""
         rows = conn.execute(
             text(
-                """
+                f"""
                 SELECT id, parent_id, source_file, content,
                        ts_rank_cd(fts_french, websearch_to_tsquery('french', :query)) AS fts_rank
                 FROM kb_children
                 WHERE fts_french @@ websearch_to_tsquery('french', :query)
+                {"AND " + CURRENT_ONLY.removeprefix("WHERE ") if current_on else ""}
                 ORDER BY fts_rank DESC
                 LIMIT :limit;
                 """
             ),
-            {"query": query, "limit": self.candidate_k},
+            {"query": query, "limit": self.candidate_k, "today": (current_on or dt.date.min).isoformat()},
         ).mappings()
         return [dict(r) for r in rows]
 
@@ -183,15 +192,19 @@ class HybridRetriever:
             )
         return docs
 
-    def retrieve(self, query: str, top_k: int = 8) -> list[RetrievedDocument]:
-        """Run hybrid search (vector + French FTS), RRF fusion, parent hydration, and reranking."""
+    def retrieve(self, query: str, top_k: int = 8, current_on: dt.date | None = None) -> list[RetrievedDocument]:
+        """Run hybrid search (vector + French FTS), RRF fusion, parent hydration, and reranking.
+
+        ``current_on``: leave out documents whose validity ended before this date (finished
+        challenges); None keeps everything (the evaluation's KB check, questions about the past).
+        """
         if not query or not query.strip():
             return []
 
         vec_literal = self._embed_query(query)
         with self.engine.connect() as conn:
-            vector_hits = self._vector_search(conn, vec_literal) if vec_literal else []
-            fts_hits = self._fts_search(conn, query)
+            vector_hits = self._vector_search(conn, vec_literal, current_on) if vec_literal else []
+            fts_hits = self._fts_search(conn, query, current_on)
             fused = fuse_rrf_by_parent(vector_hits, fts_hits, rrf_k=RRF_K)
             # Hydrate more than top_k so the reranker has enough candidates (12 parents: the
             # baseline of docs/03-eval-log.md, hit@8 0.984 with mistral-embed + qwen3-rerank).

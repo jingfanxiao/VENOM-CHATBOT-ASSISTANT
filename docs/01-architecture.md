@@ -142,6 +142,7 @@
 - `kb_children`：1024 维 HNSW 余弦索引 + `to_tsvector('french')` GIN 索引。
 - 向量 Top-20 + FTS Top-20 → RRF（k=60）按 `parent_id` 融合 → 回表父段落（候选池 12）→ 重排：`dashscope`（qwen3-rerank API，与 Dify 版同一模型，默认）/ `none`；重排失败时退回 RRF 顺序。问题向量化失败（比如 API 欠费）时退回纯全文检索。
 - agent 的 `search_kb` 每次取 Top-6；一次检索（向量化 + 重排）约 1.7 秒。冒烟集 hit@8 = 1.0、MRR = 0.824（2026-12-17）。
+- 有效期：`config/kb_validity.yaml` 给有时效的文档（挑战赛、Boost 周）配置起止日期，入库时写进元数据；`search_kb` 默认过滤掉已结束的文档，销售员问到过去的活动时模型设 `include_past`，返回的片段附带“已结束 / 即将开始”的说明。
 - 同一轮里的多个工具调用并行执行（片段编号加锁），提示词要求模型把已知需要的工具放在同一轮调用。
 
 待补：
