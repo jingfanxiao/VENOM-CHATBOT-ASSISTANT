@@ -764,3 +764,24 @@ Fault seen live: an older API process on :8000 shared the outbox and claimed the
 ("unknown outbox kind"); the row was retried 30 s later and delivered by the new process. All API
 processes must run the same version. The first follow-up answer also mixed knowledge-base facts into
 the back-office reply and dropped "demain"; the prompt line now says to answer from that reply alone.
+
+## P9: knowledge capture and operations figures (2026-12-18)
+
+213 tests (9 new): a draft only when the reply is ticked, the reviewed text (not the raw reply) is what
+gets indexed, approval and indexing in one transaction (an embedding failure leaves the draft), withdrawal
+removes the passages, a full re-ingestion puts approved entries back, regression case format, metrics,
+personal data refused, back-office-only routes.
+
+End-to-end check (ports 8010 / 8011, Haiku, ticket VN-1008), with a back-office answer written for the demo:
+
+| Step | Result |
+|---|---|
+| "Je peux laisser ma tablette de vente à un collègue pour qu'il saisisse une vente à ma place ?" | partial + hand-over offer (no rule in the KB) |
+| Seller confirms, BO replies with the box ticked | ticket RESOLVED, draft created |
+| Reviewer submits a text with a phone number | 422 |
+| Reviewer publishes the general wording | APPROVED, version 1, searchable after 0.4 s |
+| New conversation: "Un collègue peut utiliser ma tablette pour enregistrer un contrat à ma place ?" | answered from "FAQ back-office VN-1008", no hand-over offer |
+| `python -m eval.export_faq_cases` | case KBF-VN-1008-1 with the seller's wording |
+| Entry withdrawn | 0 FAQ passages left, KB back to 203 parents |
+
+The demo entry was withdrawn because its answer was written for the demo, not given by the back-office.

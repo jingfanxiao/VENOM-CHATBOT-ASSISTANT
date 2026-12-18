@@ -72,7 +72,32 @@ SCHEMA = [
     )
     """,
     "CREATE INDEX IF NOT EXISTS outbox_pending_idx ON outbox (status, next_attempt_at)",
+    # P9: back-office replies proposed for the knowledge base. Only an approved entry, rewritten
+    # by a reviewer, is searchable; the text lives here, so a full re-ingestion puts it back.
+    """
+    CREATE TABLE IF NOT EXISTS kb_candidates (
+        id SERIAL PRIMARY KEY,
+        ticket_id INTEGER NOT NULL REFERENCES support_tickets(id) ON DELETE CASCADE,
+        ref TEXT NOT NULL,
+        reply_no INTEGER NOT NULL,
+        seller_question TEXT NOT NULL,
+        bo_reply TEXT NOT NULL,
+        proposed_by TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'DRAFT',
+        question TEXT,
+        answer TEXT,
+        reviewer TEXT,
+        reviewed_at TIMESTAMPTZ,
+        kb_version INTEGER,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (ref, reply_no)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS kb_candidates_status_idx ON kb_candidates (status, created_at DESC)",
 ]
+
+CANDIDATE_COLUMNS = ("id, ref, reply_no, seller_question, bo_reply, proposed_by, status, question, answer, reviewer, "
+                     "reviewed_at, kb_version, created_at")
 
 TICKET_COLUMNS = ("id, ref, conversation_id, user_login, role, reason, seller_message, question, ai_summary, ai_attempt, "
                   "sources, status, seller_email, human_reply, resolved_by, resolved_at, created_at, updated_at")
@@ -170,7 +195,7 @@ class TicketStore:
                           "ON CONFLICT (idempotency_key) DO NOTHING"),
                      {"kind": kind, "payload": json.dumps(payload), "key": key})
 
-    def reply(self, ref: str, reply: str, actor: str) -> dict[str, Any]:
+    def reply(self, ref: str, reply: str, actor: str, propose_kb: bool = False) -> dict[str, Any]:
         """The back-office answers: ticket RESOLVED and the delivery to the seller queued, atomically.
 
         Only an OPEN ticket can be answered (a second click, or two agents at once, get
@@ -187,6 +212,12 @@ class TicketStore:
                          {"reply": reply, "actor": actor, "id": row.id})
             self._event(conn, row.id, "replied", actor, {"text": reply, "reply_no": reply_no})
             self._queue(conn, "deliver_reply", {"ref": ref, "reply_no": reply_no}, f"deliver_reply:{ref}:{reply_no}")
+            if propose_kb:  # a draft for review: nothing is searchable before a reviewer approves it
+                conn.execute(text("""
+                    INSERT INTO kb_candidates (ticket_id, ref, reply_no, seller_question, bo_reply, proposed_by)
+                    SELECT id, ref, :reply_no, COALESCE(NULLIF(seller_message, ''), question), :reply, :actor
+                    FROM support_tickets WHERE id = :id
+                """), {"reply_no": reply_no, "reply": reply, "actor": actor, "id": row.id})
         return self.get(ref)
 
     def close(self, ref: str, login: str) -> dict[str, Any]:
@@ -221,6 +252,86 @@ class TicketStore:
     def add_event(self, ref: str, kind: str, actor: str, data: dict[str, Any]) -> None:
         with self.engine.begin() as conn:
             self._event(conn, self._lock(conn, ref).id, kind, actor, data)
+
+    # ------------------------------------------------------------------ P9: knowledge candidates
+
+    def candidates(self, status: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        query = f"SELECT {CANDIDATE_COLUMNS} FROM kb_candidates"
+        params: dict[str, Any] = {"limit": limit}
+        if status:
+            query += " WHERE status = :status"
+            params["status"] = status
+        with self.engine.connect() as conn:
+            return [_row(r) for r in conn.execute(text(query + " ORDER BY created_at DESC LIMIT :limit"), params)]
+
+    def candidate(self, candidate_id: int) -> dict[str, Any] | None:
+        with self.engine.connect() as conn:
+            row = conn.execute(text(f"SELECT {CANDIDATE_COLUMNS} FROM kb_candidates WHERE id = :id"),
+                               {"id": candidate_id}).first()
+        return _row(row) if row else None
+
+    def review(self, candidate_id: int, status: str, reviewer: str, question: str | None = None,
+               answer: str | None = None, on_approve: Any = None) -> dict[str, Any]:
+        """DRAFT -> APPROVED | REJECTED, APPROVED -> WITHDRAWN; ``on_approve(conn, candidate)`` adds the
+        entry to the knowledge base in the same transaction (both saved or neither)."""
+        allowed = {"APPROVED": ("DRAFT",), "REJECTED": ("DRAFT",), "WITHDRAWN": ("APPROVED",)}[status]
+        with self.engine.begin() as conn:
+            row = conn.execute(text("SELECT id, ticket_id, status FROM kb_candidates WHERE id = :id FOR UPDATE"),
+                               {"id": candidate_id}).first()
+            if row is None:
+                raise LookupError(f"candidate {candidate_id} not found")
+            if row.status not in allowed:
+                raise TicketStateError(f"candidate {candidate_id} is {row.status}")
+            values: dict[str, Any] = {"id": candidate_id, "status": status, "reviewer": reviewer}
+            sets = "status = :status, reviewer = :reviewer, reviewed_at = NOW()"
+            if status == "APPROVED":
+                values |= {"question": question, "answer": answer}
+                sets += (", question = :question, answer = :answer, "
+                         "kb_version = (SELECT COALESCE(MAX(kb_version), 0) + 1 FROM kb_candidates)")
+            conn.execute(text(f"UPDATE kb_candidates SET {sets} WHERE id = :id"), values)
+            candidate = _row(conn.execute(text(f"SELECT {CANDIDATE_COLUMNS} FROM kb_candidates WHERE id = :id"),
+                                          {"id": candidate_id}).one())
+            self._event(conn, row.ticket_id, f"kb_{status.lower()}", reviewer, {"candidate": candidate_id})
+            if on_approve is not None:
+                on_approve(conn, candidate)
+        return candidate
+
+    def metrics(self, days: int = 30) -> dict[str, Any]:
+        """Operations figures over the last ``days`` days, from the ticket tables only."""
+        since = {"days": days}
+        with self.engine.connect() as conn:
+            def rows(sql: str) -> list[dict[str, Any]]:
+                return [dict(r._mapping) for r in conn.execute(text(sql), since)]
+            window = "created_at >= NOW() - make_interval(days => :days)"
+            tickets = rows(f"SELECT reason, status, COUNT(*) AS n FROM support_tickets WHERE {window} GROUP BY 1, 2")
+            first_reply = rows(f"""
+                SELECT EXTRACT(EPOCH FROM MIN(e.created_at) - t.created_at) / 60 AS minutes
+                FROM support_tickets t JOIN ticket_events e ON e.ticket_id = t.id AND e.kind = 'replied'
+                WHERE t.{window} GROUP BY t.id, t.created_at""")
+            channels = rows(f"""SELECT data->>'channel' AS channel, COUNT(*) AS n FROM ticket_events
+                               WHERE kind = 'delivered' AND {window} GROUP BY 1""")
+            reopened = conn.execute(text(f"""SELECT COUNT(DISTINCT ticket_id) FROM ticket_events
+                                            WHERE kind = 'reopened' AND {window}"""), since).scalar_one()
+            knowledge = rows("SELECT status, COUNT(*) AS n FROM kb_candidates GROUP BY 1")
+            dead = conn.execute(text("SELECT COUNT(*) FROM outbox WHERE status = 'DEAD'")).scalar_one()
+        minutes = sorted(float(r["minutes"]) for r in first_reply)
+        answered = len(minutes)
+
+        def by(key: str) -> dict[str, int]:
+            return {k: sum(r["n"] for r in tickets if r[key] == k) for k in {r[key] for r in tickets}}
+
+        return {
+            "days": days,
+            "tickets": sum(r["n"] for r in tickets),
+            "by_reason": by("reason"),
+            "by_status": by("status"),
+            "first_reply_minutes": {"median": minutes[answered // 2] if minutes else None,
+                                    "max": minutes[-1] if minutes else None, "answered": answered},
+            "delivered": {r["channel"]: r["n"] for r in channels},
+            "reopen_rate": round(reopened / answered, 3) if answered else None,
+            "knowledge": {r["status"]: r["n"] for r in knowledge},
+            "notifications_dead": dead,
+        }
 
     def list_for_seller(self, login: str, limit: int = 50) -> list[dict[str, Any]]:
         with self.engine.connect() as conn:

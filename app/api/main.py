@@ -11,6 +11,8 @@ GET  /events                     the seller's notification stream (SSE): back-of
 GET  /tickets                    the caller's tickets
 POST /tickets/{ref}/close        the seller: the reply solved it
 POST /tickets/{ref}/reopen       the seller: not solved, back to the back-office (same ticket)
+GET  /bo/api/kb, POST .../{id}/approve|reject|withdraw   knowledge capture review (P9)
+GET  /bo/api/metrics             operations figures for the workbench
 GET  /health                     database and CRM reachability
 POST /dev/login                  dev only: CRM token for a test user (demo page)
 GET  /                           demo chat page
@@ -49,6 +51,7 @@ from app.api.schemas import (
     ChatResult,
     ConversationHistory,
     EscalationReply,
+    KbApproval,
     Message,
     Reopen,
 )
@@ -265,11 +268,62 @@ def ticket_detail(
 def reply_ticket(ref: str, body: BoReply, bo: Annotated[Seller, Depends(back_office)]) -> dict[str, Any]:
     """Saves the reply and queues its delivery; the outbox worker delivers it within seconds."""
     try:
-        return ticket_store.get_ticket_store().reply(ref, body.text.strip(), bo.login)
+        return ticket_store.get_ticket_store().reply(ref, body.text.strip(), bo.login, propose_kb=body.kb)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="ticket not found") from exc
     except TicketStateError as exc:
         raise HTTPException(status_code=409, detail="ticket already answered or closed") from exc
+
+
+@app.get("/bo/api/kb")
+def kb_candidates(_: Annotated[Seller, Depends(back_office)], status: str | None = None) -> list[dict[str, Any]]:
+    return ticket_store.get_ticket_store().candidates(status=status)
+
+
+def _review(candidate_id: int, status: str, reviewer: str, body: KbApproval | None = None) -> dict[str, Any]:
+    from app.escalation import knowledge
+
+    store = ticket_store.get_ticket_store()
+    if body is not None:
+        try:
+            knowledge.check_no_personal_data(body.question, body.answer)
+        except knowledge.PersonalDataError as exc:
+            raise HTTPException(status_code=422, detail="remove the customer's contact data first") from exc
+    on_change = None
+    if status == "APPROVED":
+        on_change = knowledge.add_to_kb
+    elif status == "WITHDRAWN":
+        def on_change(conn: Any, candidate: dict[str, Any]) -> None:
+            knowledge.remove_from_kb(conn, candidate["id"])
+    try:
+        return store.review(candidate_id, status, reviewer, body.question.strip() if body else None,
+                            body.answer.strip() if body else None, on_approve=on_change)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="candidate not found") from exc
+    except TicketStateError as exc:
+        raise HTTPException(status_code=409, detail="already reviewed") from exc
+
+
+@app.post("/bo/api/kb/{candidate_id}/approve")
+def approve_candidate(candidate_id: int, body: KbApproval,
+                      bo: Annotated[Seller, Depends(back_office)]) -> dict[str, Any]:
+    """Searchable at once: the passage is embedded and written with the approval."""
+    return _review(candidate_id, "APPROVED", bo.login, body)
+
+
+@app.post("/bo/api/kb/{candidate_id}/reject")
+def reject_candidate(candidate_id: int, bo: Annotated[Seller, Depends(back_office)]) -> dict[str, Any]:
+    return _review(candidate_id, "REJECTED", bo.login)
+
+
+@app.post("/bo/api/kb/{candidate_id}/withdraw")
+def withdraw_candidate(candidate_id: int, bo: Annotated[Seller, Depends(back_office)]) -> dict[str, Any]:
+    return _review(candidate_id, "WITHDRAWN", bo.login)
+
+
+@app.get("/bo/api/metrics")
+def metrics(_: Annotated[Seller, Depends(back_office)], days: int = 30) -> dict[str, Any]:
+    return ticket_store.get_ticket_store().metrics(days=max(1, min(days, 365)))
 
 
 @app.get("/tickets")

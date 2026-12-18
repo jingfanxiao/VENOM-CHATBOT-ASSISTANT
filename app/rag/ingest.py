@@ -227,7 +227,17 @@ def ingest_directory(
             f"{len(parents)} parents, {emb_cursor} children"
         )
 
+    faq = 0
+    if reset:  # approved back-office answers (P9) live in kb_candidates: put them back
+        with engine.begin() as conn:
+            if conn.execute(text("SELECT to_regclass('kb_candidates')")).scalar():
+                from app.escalation.knowledge import reingest_approved
+
+                faq = reingest_approved(conn)
+        if faq:
+            print(f"Re-added approved back-office answers: {faq} passages")
     return {
+        "faq_passages": faq,
         "files": len(kb_files),
         "parents": total_parents,
         "children": total_children,

@@ -229,7 +229,7 @@ class ApiStore:
     def __getattr__(self, name: str) -> Any:
         return getattr(self.base, name)
 
-    def reply(self, ref: str, text: str, actor: str) -> dict[str, Any]:
+    def reply(self, ref: str, text: str, actor: str, propose_kb: bool = False) -> dict[str, Any]:
         t = self.base.tickets.get(ref)
         if t is None:
             raise LookupError(ref)

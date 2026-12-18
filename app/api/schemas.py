@@ -38,6 +38,14 @@ class Message(BaseModel):
 
 class BoReply(BaseModel):
     text: str = Field(..., min_length=1, max_length=4000)
+    kb: bool = False  # propose this reply for the knowledge base (reviewed before use, P9)
+
+
+class KbApproval(BaseModel):
+    """The reviewer's general wording: no customer, contract or date of the individual case."""
+
+    question: str = Field(..., min_length=5, max_length=500)
+    answer: str = Field(..., min_length=5, max_length=4000)
 
 
 class Reopen(BaseModel):

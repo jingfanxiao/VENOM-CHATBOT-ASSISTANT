@@ -44,6 +44,18 @@
   .thread .item.replied { border-color: var(--ok); }
   .thread .item.reopened { border-color: var(--warn); }
   .error { color: var(--bad); font-size: 13px; }
+  .check { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 13px; color: var(--muted); }
+  input.wide { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+  .send.secondary { background: #fff; color: var(--bad); border: 1px solid var(--bad); margin-left: 8px; }
+  .status { font-size: 12px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--line); justify-self: start; }
+  .status.APPROVED { color: var(--ok); border-color: var(--ok); }
+  .status.DRAFT { color: var(--warn); border-color: var(--warn); }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
+  .kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .kpi .v { font-size: 24px; font-weight: 600; }
+  table.mini { border-collapse: collapse; width: 100%; }
+  table.mini td { padding: 3px 0; border-bottom: 1px solid var(--line); }
+  table.mini td:last-child { text-align: right; }
 </style>
 </head>
 <body>
@@ -53,6 +65,8 @@
     <button data-status="OPEN" class="on">À traiter</button>
     <button data-status="RESOLVED">Répondus</button>
     <button data-status="">Tous</button>
+    <button data-view="kb">Connaissances</button>
+    <button data-view="metrics">Indicateurs</button>
   </div>
   <button id="refresh" class="tabs">↻</button>
   <span class="who" id="who">Connexion…</span>
@@ -184,11 +198,13 @@ async function openTicket(ref, full = false) {
       const text = area.value.trim();
       if (!text) { area.focus(); return; }
       send.disabled = true;
-      try { await api("/bo/api/tickets/" + encodeURIComponent(ref) + "/reply", { text }); }
+      try { await api("/bo/api/tickets/" + encodeURIComponent(ref) + "/reply", { text, kb: kb.checked }); }
       catch (e) { err.textContent = e.message === "409" ? "Ce ticket a déjà reçu une réponse." : "Envoi impossible (" + e.message + ")."; send.disabled = false; return; }
       await loadList(); await openTicket(ref);
     });
-    reply.append(area, send, err);
+    const kbLabel = el("label", "check"); const kb = el("input"); kb.type = "checkbox";
+    kbLabel.append(kb, el("span", null, "Proposer cette réponse pour la base de connaissances (relue avant publication)"));
+    reply.append(area, kbLabel, send, err);
   } else {
     reply.appendChild(el("div", "small", t.status === "CLOSED" ? "Ticket clos par le vendeur." : "Réponse envoyée : en attente du retour du vendeur."));
   }
@@ -196,12 +212,95 @@ async function openTicket(ref, full = false) {
   detail.replaceChildren(...cards);
 }
 
-document.querySelectorAll(".tabs button[data-status]").forEach((b) => b.addEventListener("click", () => {
-  status = b.dataset.status;
-  document.querySelectorAll(".tabs button[data-status]").forEach((x) => x.classList.toggle("on", x === b));
+document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => {
+  document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
+  if (b.dataset.view === "kb") { view = "kb"; loadKb(); return; }
+  if (b.dataset.view === "metrics") { view = "metrics"; loadMetrics(); return; }
+  view = "tickets"; status = b.dataset.status;
+  document.getElementById("detail").replaceChildren(el("div", "empty", "Sélectionnez un ticket."));
   loadList();
 }));
-document.getElementById("refresh").addEventListener("click", () => { loadList(); if (current) openTicket(current); });
+// ---- knowledge capture (P9): a reply ticked for the KB is a draft until a reviewer approves it
+let view = "tickets";
+const KB_STATUS = { DRAFT: "À relire", APPROVED: "Publiée", REJECTED: "Rejetée", WITHDRAWN: "Retirée" };
+async function loadKb(keepDetail = false) {
+  const list = document.getElementById("list");
+  const items = await api("/bo/api/kb");
+  list.replaceChildren();
+  if (!keepDetail) document.getElementById("detail").replaceChildren(el("div", "empty", "Les réponses proposées pour la base de connaissances apparaissent ici."));
+  if (!items.length) { list.appendChild(el("div", "empty", "Aucune proposition. Cochez la case sous une réponse pour en proposer une.")); return; }
+  for (const c of items) {
+    const row = el("div", "row");
+    row.append(el("span", "ref", c.ref), el("span", "status " + c.status, KB_STATUS[c.status] || c.status),
+               el("span", "small", `${c.proposed_by} · ${when(c.created_at)}`), el("div", "q", c.question || c.seller_question));
+    row.addEventListener("click", () => { document.querySelectorAll(".row").forEach((r) => r.classList.toggle("on", r === row)); openCandidate(c); });
+    list.appendChild(row);
+  }
+}
+function openCandidate(c) {
+  const detail = document.getElementById("detail");
+  const head = el("div", "card");
+  head.append(el("div", "ref", `${c.ref} · ${KB_STATUS[c.status] || c.status}`),
+              el("div", "small", `Proposée par ${c.proposed_by} · ${when(c.created_at)}` + (c.reviewer ? ` · relue par ${c.reviewer}` : "") + (c.kb_version ? ` · version ${c.kb_version}` : "")));
+  const source = el("div", "card");
+  source.append(el("h3", null, "Question du vendeur"), el("div", "quote", c.seller_question),
+                el("h3", null, "Réponse envoyée au vendeur"), el("div", "quote", c.bo_reply));
+  const cards = [head, source];
+  const review = el("div", "card");
+  if (c.status === "DRAFT") {
+    const q = el("input", "wide"); q.value = c.seller_question;
+    const a = el("textarea"); a.value = c.bo_reply;
+    const ok = el("button", "send", "Publier dans la base"), no = el("button", "send secondary", "Rejeter"), err = el("div", "error");
+    review.append(el("h3", null, "Version générale à publier"),
+                  el("div", "small", "Formulez une règle générale : pas de nom de client, de numéro de contrat ni de date propre au cas."),
+                  el("h3", null, "Question"), q, el("h3", null, "Réponse"), a, ok, no, err);
+    ok.addEventListener("click", async () => {
+      ok.disabled = true;
+      try { openCandidate(await api(`/bo/api/kb/${c.id}/approve`, { question: q.value, answer: a.value })); loadKbList(); }
+      catch (e) { ok.disabled = false; err.textContent = e.message === "422" ? "Texte refusé : données client (téléphone, e-mail, PDL, IBAN) ou texte trop court." : "Échec (" + e.message + ")."; }
+    });
+    no.addEventListener("click", async () => { try { openCandidate(await api(`/bo/api/kb/${c.id}/reject`, {})); loadKbList(); } catch (e) { err.textContent = "Échec (" + e.message + ")."; } });
+  } else if (c.status === "APPROVED") {
+    const off = el("button", "send secondary", "Retirer de la base"), err = el("div", "error");
+    review.append(el("h3", null, "Publiée (source : FAQ back-office)"), el("div", null, "Question : " + c.question),
+                  el("div", null, "Réponse : " + c.answer), off, err);
+    off.addEventListener("click", async () => { try { openCandidate(await api(`/bo/api/kb/${c.id}/withdraw`, {})); loadKbList(); } catch (e) { err.textContent = "Échec (" + e.message + ")."; } });
+  } else {
+    review.appendChild(el("div", "small", "Non publiée."));
+  }
+  cards.push(review);
+  detail.replaceChildren(...cards);
+}
+const loadKbList = () => loadKb(true);
+// ---- operations figures
+async function loadMetrics() {
+  const m = await api("/bo/api/metrics?days=30");
+  document.getElementById("list").replaceChildren(el("div", "empty", "Indicateurs des 30 derniers jours."));
+  const kpi = (label, value) => { const k = el("div", "kpi"); k.append(el("div", "small", label), el("div", "v", value ?? "–")); return k; };
+  const kpis = el("div", "kpis");
+  const median = m.first_reply_minutes.median;
+  kpis.append(kpi("Tickets", m.tickets), kpi("Délai médian de 1re réponse", median === null ? "–" : median < 60 ? Math.round(median) + " min" : (median / 60).toFixed(1) + " h"),
+              kpi("Taux de relance", m.reopen_rate === null ? "–" : Math.round(m.reopen_rate * 100) + " %"),
+              kpi("Réponses publiées en base", m.knowledge.APPROVED || 0), kpi("Notifications en échec", m.notifications_dead));
+  const table = (title, data, labels) => {
+    const card = el("div", "card"); card.appendChild(el("h3", null, title));
+    const t = el("table", "mini");
+    for (const [k, v] of Object.entries(data).sort((a, b) => b[1] - a[1])) {
+      const tr = el("tr"); tr.append(el("td", null, labels?.[k] || k), el("td", null, String(v))); t.appendChild(tr);
+    }
+    card.appendChild(Object.keys(data).length ? t : el("div", "small", "Aucune donnée."));
+    return card;
+  };
+  document.getElementById("detail").replaceChildren(kpis, el("div", "small", " "),
+    table("Motifs de transfert", m.by_reason, REASONS), table("Statut des tickets", m.by_status),
+    table("Remise des réponses", m.delivered, { chat: "Dans le chat (en ligne)", email: "Par e-mail" }),
+    table("Base de connaissances", m.knowledge, KB_STATUS));
+}
+document.getElementById("refresh").addEventListener("click", () => {
+  if (view === "kb") return loadKb();
+  if (view === "metrics") return loadMetrics();
+  loadList(); if (current) openTicket(current);
+});
 window.addEventListener("hashchange", () => { if (location.hash.length > 1) openTicket(decodeURIComponent(location.hash.slice(1))); });
 login();
 </script>

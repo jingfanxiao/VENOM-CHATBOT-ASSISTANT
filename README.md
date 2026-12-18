@@ -69,6 +69,8 @@ Open http://localhost:8000, pick a test user and ask a question.
 - Back-office workbench (hand-over tickets, reply to the seller): http://localhost:8000/bo
 - E-mails sent by the assistant (BO notifications, replies to offline sellers): http://localhost:8025 (Mailpit)
 - A reply reaches the seller's open chat page at once; with the page closed it goes by e-mail, with a link back to the conversation
+- Knowledge capture: tick "Proposer pour la base de connaissances" under a reply, then review it in the workbench tab "Connaissances" (rewrite as a general rule, publish or reject; published entries are searchable at once and survive a full re-ingestion). Operations figures: tab "Indicateurs"
+- Regression cases of the published entries: `python -m eval.export_faq_cases`, then `python -m eval.run_eval --csv eval/tests_faq_bo.csv`
 
 - Health check: http://localhost:8000/health should return `{"status":"ok","checks":{"database":"ok","crm":"ok"}}`
 - API docs: http://localhost:8000/docs and http://localhost:8001/docs (mock CRM)
