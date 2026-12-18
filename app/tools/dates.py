@@ -11,7 +11,6 @@ from dataclasses import dataclass
 
 MONTHS_FR = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet",
              "août", "septembre", "octobre", "novembre", "décembre"]
-RELATIVE = ("today", "this_week", "last_7_days", "last_30_days", "this_month", "last_month", "this_year", "last_year")
 
 
 @dataclass(frozen=True)

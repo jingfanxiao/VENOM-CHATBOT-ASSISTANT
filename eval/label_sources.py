@@ -1,4 +1,4 @@
-"""Propose a source_doc label for each P2 case, for human review.
+"""Propose a source_doc label for each case that expects a knowledge-base answer, for human review.
 
 Candidates are the top passages from two searches (with the reference answer
 and with the question). An LLM then marks which candidate passages actually
@@ -28,7 +28,7 @@ from app.config import get_settings
 from app.llm import message_text
 from app.rag.rerank import RetrievedDocument
 from app.rag.retrieve import HybridRetriever
-from eval.run_eval import in_p2_scope, load_cases
+from eval.run_eval import load_cases
 
 SUPPORT_PROMPT = """Tu annotes un jeu de test. Voici une question, la réponse de référence validée,
 et des passages numérotés d'une base de connaissances.
@@ -43,6 +43,13 @@ Passages :
 
 Réponds uniquement avec ce JSON : {{"supporting": [numéros]}}"""
 
+
+
+def expects_kb_answer(case: dict[str, str]) -> bool:
+    """Docs cases, and uncategorized cases expecting an answer (not data, access or traps)."""
+    category = (case.get("categorie") or "").strip().lower()
+    expected = (case.get("attendu") or "").strip().lower()
+    return category == "docs" or (not category and expected == "repondre")
 
 def _candidates(retriever: HybridRetriever, queries: list[str], per_query: int) -> list[RetrievedDocument]:
     seen: dict[int, RetrievedDocument] = {}
@@ -86,7 +93,7 @@ def main() -> None:
     retriever = HybridRetriever()
     client = Mistral(api_key=get_settings().mistral_api_key)
     rows = []
-    for case in [c for c in load_cases(args.csv) if in_p2_scope(c)]:
+    for case in [c for c in load_cases(args.csv) if expects_kb_answer(c)]:
         previous = existing.get(case["id"])
         if previous and (previous.get("reviewed") or "").lower() == "oui":
             rows.append(previous)  # never overwrite a human-reviewed label
@@ -97,7 +104,7 @@ def main() -> None:
         error = False
         try:
             files = _supporting_files(client, args.model, case["tours"], reference, docs) if reference else []
-        except Exception as exc:  # keep going; the case is flagged for manual labelling
+        except Exception as exc:  # noqa: BLE001 - keep going; the case is flagged for manual labelling
             print(f"    {case['id']}: labelling failed ({str(exc)[:100]})")
             files, error = [], True
         rows.append({

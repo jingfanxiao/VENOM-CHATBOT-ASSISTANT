@@ -8,7 +8,6 @@ import hashlib
 import json
 import statistics
 import threading
-import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -65,7 +64,7 @@ class ClaudeJudge:
                 },
                 messages=[{"role": "user", "content": prompt}],
             )
-        except Exception as exc:  # the SDK already retries transient errors
+        except Exception as exc:  # noqa: BLE001 - the SDK already retries transient errors
             return _unavailable(str(exc))
 
         if response.stop_reason == "refusal":
@@ -145,17 +144,6 @@ def _base_judge(provider: str | None, model: str | None) -> tuple[JudgeFn, str]:
 
         return judge_fn, f"mistral:{chosen}"
     raise ValueError(f"Unknown judge provider: {provider!r} (expected 'mistral' or 'claude')")
-
-
-def judge_with_pause(judge_fn: JudgeFn, pause_s: float) -> JudgeFn:
-    """Wrap a judge to sleep between calls (rate-limited plans)."""
-
-    def wrapped(case: dict[str, str], questions: list[str], answer: str) -> dict[str, Any]:
-        if pause_s:
-            time.sleep(pause_s)
-        return judge_fn(case, questions, answer)
-
-    return wrapped
 
 
 class CachedJudge:

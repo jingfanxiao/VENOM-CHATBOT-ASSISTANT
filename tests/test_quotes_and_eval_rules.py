@@ -1,11 +1,11 @@
 """Verbatim quote check and the evaluation's rule checkers."""
 
 from app.rag.grounding import quote_in_passage
-from eval.run_eval import (
+from eval.run_eval import gate_metrics
+from eval.scoring import (
     check_must_contain,
     check_must_not_contain,
     compute_retrieval_metrics,
-    gate_metrics,
 )
 
 

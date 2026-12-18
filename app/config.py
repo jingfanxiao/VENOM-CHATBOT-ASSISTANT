@@ -24,21 +24,18 @@ class Settings(BaseSettings):
     agent_provider: str = "mistral"
     anthropic_agent_model: str = "claude-haiku-5-5"
     anthropic_api_key: str = ""  # read from .env; empty = the SDK's own resolution
-    answer_temperature: float = 0.0  # docs skill generation; 0 = same answer for the same excerpts
-    # Answerability gate: below this calibrated rerank score the docs skill refuses without
-    # calling the LLM (unanswerable and answerable cases overlap above it, see docs/03-eval-log.md)
-    answer_min_rerank_score: float = 0.5
-    # Evaluation judge: "mistral" (same as the Dify regression harness) or "claude"
+    answer_temperature: float = 0.0  # agent answers; 0 = same answer for the same tool results
+    # Evaluation judge (eval/ only): "mistral" or "claude"
     judge_provider: str = "mistral"
     judge_model: str = "mistral-large-latest"
     judge_votes: int = 3  # majority of N judgments per answer (judge noise)
     claude_judge_model: str = "claude-opus-5-5"
     claude_judge_effort: str = "medium"
 
-    # Reranker: "dashscope" (hosted qwen3-rerank, same as the Dify version) or "none" (RRF order)
+    # Reranker: "dashscope" (hosted qwen3-rerank) or "none" (keep the RRF order)
     reranker_provider: str = "dashscope"
 
-    # Hosted reranker (Alibaba Cloud Model Studio / DashScope), same model as the Dify version
+    # Hosted reranker (Alibaba Cloud Model Studio / DashScope)
     dashscope_api_key: str = ""
     dashscope_rerank_model: str = "qwen3-rerank"
     dashscope_rerank_url: str = (
@@ -49,11 +46,6 @@ class Settings(BaseSettings):
     database_url: str = (
         "postgresql+psycopg://venom:venom_pass@localhost:5432/venom_assistant"
     )
-
-    # Langfuse observability configuration
-    langfuse_public_key: str = ""
-    langfuse_secret_key: str = ""
-    langfuse_host: str = "http://localhost:3000"
 
     # Mock CRM (separate service, read-only HTTP API; the assistant never reads its database)
     env: str = "dev"  # "dev" registers POST /dev/token on the mock CRM

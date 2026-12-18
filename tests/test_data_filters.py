@@ -9,7 +9,7 @@ import app.agent.tools as tools_module
 from app.agent.tools import ToolContext, run_tool
 from app.tools.dates import resolve_period
 from app.tools.format import filter_energie, format_sales
-from tests.test_p4_crm import DAT01_RESULT, TODAY
+from tests.test_crm import DAT01_RESULT, TODAY
 
 NOVEMBER = resolve_period(TODAY, month=11, year=2026)
 

@@ -22,7 +22,7 @@ from app.rag.ingest import init_db
 @pytest.fixture
 def kb_store() -> TicketStore:
     """Ticket and KB tables in a throwaway schema (pgvector's type stays reachable in public)."""
-    schema = f"test_p9_{uuid.uuid4().hex[:8]}"
+    schema = f"test_kb_{uuid.uuid4().hex[:8]}"
     url = get_settings().database_url
     try:
         admin = sa.create_engine(url)
@@ -148,7 +148,7 @@ def test_review_and_metrics_are_back_office_only() -> None:
     from fastapi.testclient import TestClient
 
     from app.api.main import app
-    from tests.test_p7_escalation import auth
+    from tests.test_escalation import auth
 
     app.state.graph = object()  # no real graph, no outbox worker: the requests stop at the role check
     try:

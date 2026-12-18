@@ -291,7 +291,7 @@ def test_workbench_is_back_office_only(client: TestClient, fakes: dict) -> None:
 @pytest.fixture
 def pg_store() -> TicketStore:
     """The real SQL, in a throwaway schema of the local database; skipped without it."""
-    schema = f"test_p7_{uuid.uuid4().hex[:8]}"
+    schema = f"test_esc_{uuid.uuid4().hex[:8]}"
     url = get_settings().database_url
     try:
         admin = sa.create_engine(url)

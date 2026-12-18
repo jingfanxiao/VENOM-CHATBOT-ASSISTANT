@@ -121,7 +121,7 @@ def judge(
                 "invente": bool(data.get("invente", True)),
                 "raison": str(data.get("raison", ""))[:400],
             }
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - rate limits, malformed JSON: retried
             if attempt == max_attempts:
                 return {"correct": -1, "complet": False, "invente": False, "raison": f"juge indisponible : {exc}"}
             time.sleep(wait)

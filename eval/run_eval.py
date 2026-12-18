@@ -1,13 +1,14 @@
 """Evaluation runner for the code version on tests_regression.csv.
 
-Scoring (rules, French check, judge prompt, verdict mapping) is shared with the
-Dify harness via eval/scoring.py, so results are directly comparable.
+Scoring (rules, French check, judge prompt, verdict mapping) lives in eval/scoring.py;
+eval/rejudge.py scores a saved run again with the same rules, so runs stay comparable.
 
 Every case runs through the full conversation graph (agent, tools, guards) with the mock
 CRM in-process, so the evaluation measures what a seller gets.
 
 Examples:
-    python -m eval.run_eval --scope all           # the 89 cases, with judge
+    python -m eval.run_eval                       # the 89 cases, with judge
+    python -m eval.run_eval --csv eval/tests_holdout.csv --labels eval/source_labels_holdout.csv
     python -m eval.run_eval --ids MT01,MT02,MT03
     python -m eval.run_eval --no-judge --limit 5  # rules only, fast
     python -m eval.run_eval --ids-file eval/smoke_ids.txt          # smoke set, ~2 min
@@ -33,17 +34,7 @@ from app.agent.tools import ToolContext
 from app.config import get_settings
 from eval.judges import CachedJudge, make_judge
 from eval.kb_check import GroundedJudge, make_grounded
-from eval.scoring import (  # re-exported for tests and callers
-    VERDICT_RANK,
-    check_must_contain,
-    check_must_not_contain,
-    compute_retrieval_metrics,
-    rule_problems,
-    verdict,
-)
-
-__all__ = ["check_must_contain", "check_must_not_contain", "compute_retrieval_metrics", "run_eval"]
-
+from eval.scoring import VERDICT_RANK, compute_retrieval_metrics, rule_problems, verdict
 
 
 def load_cases(csv_path: Path) -> list[dict[str, str]]:
@@ -75,13 +66,6 @@ def load_ids_file(path: Path) -> set[str]:
 def failed_ids(run_csv: Path) -> set[str]:
     with run_csv.open("r", encoding="utf-8-sig", newline="") as f:
         return {row["id"] for row in csv.DictReader(f, delimiter=";") if row.get("verdict") != "OK"}
-
-
-def in_p2_scope(case: dict[str, str]) -> bool:
-    """P2 covers the docs skill: docs cases plus uncategorized cases expecting an answer."""
-    category = (case.get("categorie") or "").strip().lower()
-    expected = (case.get("attendu") or "").strip().lower()
-    return category == "docs" or (not category and expected == "repondre")
 
 
 UNANSWERABLE_IDS = Path("eval/unanswerable_ids.txt")
@@ -173,7 +157,6 @@ def run_config(top_k: int, csv_path: Path) -> dict[str, Any]:
         "rerank_model": settings.dashscope_rerank_model if settings.reranker_provider == "dashscope" else None,
         "answer_model": settings.mistral_model_main,
         "answer_temperature": settings.answer_temperature,
-        "answer_min_rerank_score": settings.answer_min_rerank_score,
         "fallback_model": settings.mistral_model_fast,
         "prompt_sha": {name: _sha(prompts / name) for name in ("agent.txt",)},
         "policy_sha": _sha(Path("config/policy.yaml")),
@@ -225,7 +208,9 @@ def summarize(rows: list[dict[str, Any]], top_k: int) -> dict[str, Any]:
 
 
 def gate_metrics(rows: list[dict[str, Any]], ids_path: Path = UNANSWERABLE_IDS) -> dict[str, Any] | None:
-    """Answerability gate as a classifier against the cases labelled unanswerable."""
+    """Refusals measured against the cases labelled unanswerable (eval/unanswerable_ids.txt):
+    how many of those the assistant refuses or answers partially, and which answerable cases
+    it wrongly refuses."""
     if not ids_path.exists():
         return None
     unanswerable = load_ids_file(ids_path)
@@ -316,7 +301,6 @@ def run_eval(
     top_k: int = 8,
     limit: int | None = None,
     ids: set[str] | None = None,
-    scope: str = "p2",
     use_judge: bool = True,
     labels_path: Path | None = None,
     pause_s: float = 0.0,
@@ -329,8 +313,6 @@ def run_eval(
     cases = load_cases(csv_path)
     if ids:
         cases = [c for c in cases if c["id"] in ids]
-    elif scope == "p2":
-        cases = [c for c in cases if in_p2_scope(c)]
     if limit is not None:
         cases = cases[:limit]
 
@@ -409,8 +391,6 @@ def main() -> None:
     parser.add_argument("--top-k", type=int, default=8)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--ids", default="", help="Comma-separated case ids, e.g. MT01,MT02.")
-    parser.add_argument("--scope", choices=["p2", "all"], default="all")
-    parser.add_argument("--graph", action="store_true", help="Kept for old commands: every run uses the graph.")
     parser.add_argument("--no-judge", action="store_true")
     parser.add_argument("--judge", choices=["mistral", "claude"], default=None,
                         help="Judge backend (default: JUDGE_PROVIDER in .env, else mistral).")
@@ -442,7 +422,6 @@ def main() -> None:
         top_k=args.top_k,
         limit=args.limit,
         ids=ids,
-        scope=args.scope,
         use_judge=not args.no_judge,
         labels_path=args.labels,
         pause_s=args.pause,
@@ -466,8 +445,7 @@ def main() -> None:
         "label": args.label,
         "judge": None if args.no_judge else make_judge(args.judge, votes=args.votes)[1]
         + ("" if args.no_kb_check else "+kb_check"),
-        "selection": {"scope": args.scope, "ids": sorted(ids) if ids else None, "limit": args.limit,
-                      "mode": "agent"},
+        "selection": {"ids": sorted(ids) if ids else None, "limit": args.limit},
         **run_config(args.top_k, args.csv),
         **summary,
     }

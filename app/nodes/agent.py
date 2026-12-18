@@ -11,7 +11,6 @@ answer may be sent (grounding check), and whether a hand-over is offered (escala
 
 import contextvars
 import datetime as dt
-import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -228,8 +227,3 @@ def agent_node(state: dict[str, Any], runtime: Runtime[ChatContext]) -> dict[str
         "agent_flags": flags,
         "crm_memory": remember_crm(ctx.crm_results),
     }
-
-
-def debug_dump(state: dict[str, Any]) -> str:  # pragma: no cover - used from a REPL
-    keys = ("answer_status", "tool_calls", "handover", "agent_flags", "evidence")
-    return json.dumps({k: state.get(k) for k in keys}, ensure_ascii=False, indent=1)

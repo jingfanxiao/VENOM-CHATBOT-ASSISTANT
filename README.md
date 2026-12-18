@@ -105,6 +105,8 @@ cd ~/venom-assistant-code && docker compose stop db mailpit
 .venv/bin/pytest -q                                  # unit + integration (needs the db container)
 .venv/bin/python -m eval.run_eval --ids-file eval/smoke_ids.txt   # agent, smoke set (20 cases)
 .venv/bin/python -m eval.run_eval                    # agent, the 89 regression cases, judge + KB check
+.venv/bin/python -m eval.run_eval --csv eval/tests_holdout.csv --labels eval/source_labels_holdout.csv  # 20 held-out cases
+.venv/bin/python -m eval.rejudge eval/reports/<run>.csv --votes 1   # score a saved run again
 .venv/bin/python -m eval.run_eval --ids DAT01,ACC01,PIE05 --no-judge  # a few cases, rules only
 .venv/bin/python -m eval.escalation_eval             # hand-over offers on the 44 hand-over cases
 ```

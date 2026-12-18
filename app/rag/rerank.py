@@ -134,7 +134,7 @@ class DashScopeReranker:
                 body = self._post(payload)
                 results = self._parse_results(body)
                 break
-            except Exception as exc:  # network, HTTP status, or schema errors
+            except Exception as exc:  # noqa: BLE001 - network, HTTP status or schema errors
                 last_error = exc
         else:
             logger.warning("DashScope rerank failed, keeping RRF order: %s", last_error)

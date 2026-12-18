@@ -54,7 +54,7 @@ class ChatContext:
     """Per-run dependencies, passed to graph.invoke(context=...) and never checkpointed.
 
     Credentials go here, not in ChatState or the run config: LangGraph copies config
-    values into the checkpoint metadata, which tests/test_p4_crm.py checks.
+    values into the checkpoint metadata, which tests/test_crm.py checks.
     """
 
     crm_token: str | None = None

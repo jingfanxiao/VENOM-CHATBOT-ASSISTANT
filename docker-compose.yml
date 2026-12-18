@@ -17,7 +17,7 @@ services:
       timeout: 5s
       retries: 5
 
-  # Catches the assistant's e-mails in development (P7): SMTP on 1025, web UI on 8025.
+  # Catches the assistant's e-mails in development: SMTP on 1025, web UI on 8025.
   mailpit:
     image: axllent/mailpit:latest
     container_name: venom_mailpit
@@ -26,38 +26,5 @@ services:
       - "1025:1025"
       - "8025:8025"
 
-  langfuse-db:
-    image: postgres:16-alpine
-    container_name: venom_langfuse_db
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: langfuse
-      POSTGRES_PASSWORD: langfuse_pass
-      POSTGRES_DB: langfuse
-    volumes:
-      - langfuse_pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U langfuse -d langfuse"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-
-  langfuse:
-    image: langfuse/langfuse:2
-    container_name: venom_langfuse
-    restart: unless-stopped
-    depends_on:
-      langfuse-db:
-        condition: service_healthy
-    ports:
-      - "3000:3000"
-    environment:
-      DATABASE_URL: postgresql://langfuse:langfuse_pass@langfuse-db:5432/langfuse
-      NEXTAUTH_URL: http://localhost:3000
-      NEXTAUTH_SECRET: local-dev-secret-key-change-me
-      SALT: local-dev-salt-change-me
-      TELEMETRY_ENABLED: "false"
-
 volumes:
   pgdata:
-  langfuse_pgdata:

@@ -63,14 +63,14 @@ def test_rejudge_recomputes_verdict_with_new_judge():
 
 
 def test_invention_classes_and_evidence_check():
-    from eval.check_inventions import classify, evidence_found
+    from eval.kb_check import classify, evidence_in_passages
 
     assert classify([{"statut": "soutenu"}, {"statut": "citation"}]) == "ajout_soutenu"
     assert classify([{"statut": "soutenu"}, {"statut": "non_soutenu"}]) == "invention_reelle"
     assert classify([{"statut": "citation"}]) == "citation_seule"
-    passages = "Un vendeur est accrédité à partir du moment où il reçoit son attestation provisoire."
-    assert evidence_found("« Un vendeur est accredite a partir du moment ou il recoit »", passages)
-    assert not evidence_found("« le délai est de quarante-cinq jours ouvrés »", passages)
+    passage = "Un vendeur est accrédité à partir du moment où il reçoit son attestation provisoire."
+    assert evidence_in_passages("« Un vendeur est accredite a partir du moment ou il recoit »", [passage])
+    assert not evidence_in_passages("« le délai est de quarante-cinq jours ouvrés »", [passage])
 
 
 def test_cached_judge_reuses_identical_prompts_and_skips_failures(tmp_path):

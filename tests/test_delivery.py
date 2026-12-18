@@ -20,7 +20,7 @@ from app.escalation.presence import SellerChannels
 from app.escalation.store import NewTicket, TicketStateError, TicketStore
 from app.graph import build_graph
 from app.state import ChatContext
-from tests.test_p7_escalation import (  # noqa: F401 - fixtures
+from tests.test_escalation import (  # noqa: F401 - fixtures
     USER,
     auth,
     client,

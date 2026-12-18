@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from eval.run_eval import in_p2_scope
+from eval.label_sources import expects_kb_answer
 from eval.scoring import (
     check_must_contain,
     check_must_not_contain,
@@ -58,11 +58,11 @@ def test_judge_parses_json_and_fills_prompt() -> None:
     assert "Le délai est de 14 jours." in prompt and "{{" not in prompt
 
 
-def test_p2_scope_selection() -> None:
-    assert in_p2_scope({"categorie": "docs", "attendu": "repondre"})
-    assert in_p2_scope({"categorie": "", "attendu": "repondre"})
-    assert not in_p2_scope({"categorie": "", "attendu": "hors_perimetre"})
-    assert not in_p2_scope({"categorie": "data", "attendu": "repondre"})
+def test_cases_labelled_with_a_source_document() -> None:
+    assert expects_kb_answer({"categorie": "docs", "attendu": "repondre"})
+    assert expects_kb_answer({"categorie": "", "attendu": "repondre"})
+    assert not expects_kb_answer({"categorie": "", "attendu": "hors_perimetre"})
+    assert not expects_kb_answer({"categorie": "data", "attendu": "repondre"})
 
 
 def test_message_text_skips_thinking_chunks() -> None:

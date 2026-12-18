@@ -1,4 +1,4 @@
-"""Document chunking utilities aligned with Dify Parent-Child and Standard rules."""
+"""Document chunking: parent-child (child passages searched, parent passage given to the model) and standard."""
 
 import re
 from dataclasses import dataclass, field
@@ -89,13 +89,9 @@ def _split_with_separator(
     text: str,
     separator: str,
     max_chars: int,
-    chunk_overlap: int = 0,
 ) -> list[str]:
-    """Split text by separator first, then pack oversized blocks without cutting words.
-
-    ``chunk_overlap`` is kept for compatibility; blocks are no longer cut with a sliding
-    window (it cut sentences and words, e.g. "le pr|oblème", and quotes failed across it).
-    """
+    """Split text by separator first, then pack oversized blocks without cutting words
+    (no sliding window: it cut sentences and words, and quotes failed across the cut)."""
     chunks: list[str] = []
     for part in (p.strip() for p in text.split(separator)):
         if not part:

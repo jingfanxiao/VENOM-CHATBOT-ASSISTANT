@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "venom-assistant-code"
 version = "0.1.0"
-description = "Python + LangGraph re-implementation of Venom AI Assistant"
+description = "Venom AI Assistant: LangGraph agent with read-only CRM and knowledge-base tools"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0",
@@ -13,8 +13,6 @@ dependencies = [
     "pydantic>=2.9.0",
     "pydantic-settings>=2.6.0",
     "langgraph>=0.2.50",
-    "langchain-core>=0.3.15",
-    "langchain-mistralai>=0.2.0",
     "mistralai>=1.2.0",
     "psycopg[binary]>=3.2.0",
     "psycopg-pool>=3.2.0",
@@ -23,18 +21,13 @@ dependencies = [
     "pyjwt>=2.8.0",
     "pgvector>=0.3.5",
     "sqlalchemy>=2.0.35",
-    "langfuse>=2.50.0",
     "httpx>=0.27.0",
-    "python-dotenv>=1.0.1",
     "pypdf>=5.0.0",
 ]
 
 [project.optional-dependencies]
 # Claude as answer model or judge
 claude = [
-    "anthropic>=2.0",
-]
-judge-claude = [
     "anthropic>=2.0",
 ]
 dev = [

@@ -1,7 +1,7 @@
 """CRM client used by the assistant: GET only, through the company HTTP contract.
 
 The assistant holds no database credential for the CRM and has no method that writes.
-tests/test_p4_crm.py asserts that every request this client sends is a GET.
+tests/test_crm.py asserts that every request this client sends is a GET.
 """
 
 from typing import Any
