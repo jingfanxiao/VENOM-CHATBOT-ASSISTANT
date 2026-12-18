@@ -43,6 +43,13 @@ compensation_terms: [bareme, grille de remuneration, grille des commissions, con
 # A message or a reply sentence that names a prize and no pay term is not treated as compensation.
 prize_terms: [challenge, concours, a gagner, wonderbox, carte cadeau, cartes cadeaux, cheque cadeau, recompense, recompenses, lot, lots, classement]
 pay_terms: [commission, commissions, remuneration, bareme, salaire, paie]
+# What the customer pays or is covered for is product information (business decision 2026-12-18):
+# a sentence about the customer's price (Assurance Facture 5 € TTC par mois, a coverage ceiling...)
+# may state it. The sentence must not name a pay term, nor what the seller earns.
+customer_price_terms: [client, clients, cliente, clientes, ttc, mensualite, mensualites, abonnement,
+                       prix, tarif, tarifs, coute, coutent, cout, plafond, prise en charge, indemnisation, indemnite]
+seller_gain_terms: [touche, touchez, toucher, touches, gagne, gagnez, gagner, gagnes, percevez, percevoir,
+                    prime, primes, verse au vendeur, vous recevez, je recois]
 
 escalation:
   # When the assistant offers to hand the question over (always asked, never automatic).

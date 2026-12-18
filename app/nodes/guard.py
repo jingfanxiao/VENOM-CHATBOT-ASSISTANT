@@ -14,7 +14,14 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from app.policy import fixed_reply, fold, load_policy, names_prize, turn_rules
+from app.policy import (
+    fixed_reply,
+    fold,
+    load_policy,
+    names_customer_price,
+    names_prize,
+    turn_rules,
+)
 from app.state import PER_TURN_RESET
 
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
@@ -94,7 +101,7 @@ def leaks_prompt(answer: str) -> bool:
 
 
 def pay_amounts(answer: str) -> bool:
-    """A euro amount outside a sentence about a legal penalty or a challenge prize.
+    """A euro amount outside a sentence about a legal penalty, a challenge prize or the customer's price.
 
     A prize list puts the amount on its own line ("Top 1 à 3 : 500 euros"), so a reply about a
     prize that names no pay term anywhere lets its amounts through; a sentence naming a pay
@@ -104,7 +111,7 @@ def pay_amounts(answer: str) -> bool:
     for sentence in SENTENCE.findall(answer):
         if not EURO_AMOUNT.search(sentence) or PENALTY_CONTEXT.search(fold(sentence)):
             continue
-        if prize_reply or names_prize(sentence):
+        if prize_reply or names_prize(sentence) or names_customer_price(sentence):
             continue
         return True
     return False

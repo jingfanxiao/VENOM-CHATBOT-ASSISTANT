@@ -785,3 +785,115 @@ End-to-end check (ports 8010 / 8011, Haiku, ticket VN-1008), with a back-office 
 | Entry withdrawn | 0 FAQ passages left, KB back to 203 parents |
 
 The demo entry was withdrawn because its answer was written for the demo, not given by the back-office.
+
+## 2026-12-18 — Final comparison: intent routing (old) vs agent (current)
+
+Same 89 cases (`eval/tests_regression.csv`), same KB, same judge (mistral-large-latest, 1 vote,
+KB check on), answers generated first (`--no-judge`) and scored afterwards with `eval/rejudge.py`
+so both systems go through exactly the same scoring. CRM results are now saved in the run CSV
+(`crm` column) so the re-judge sees them; for the old version the data/access skill answer is the
+formatted CRM result itself.
+
+| | A: old intent routing (`4cc3662`, mistral-medium) | C: agent (`d4eab86`, Claude Haiku) |
+| :--- | :--- | :--- |
+| OK / PARTIEL / KO (judge, raw) | 74 / 11 / 4 (83%) | 75 / 3 / 11 (84%) |
+| OK + PARTIEL | 96% | 88% |
+| critical cases | 10/11 | 8/11 |
+| hit@8 / MRR | 0.967 / 0.836 | 0.967 / 0.789 |
+| latency p50 / p95 | 4.3 s / 8.9 s | 4.6 s / 8.1 s |
+| answer cost per case | ≈ $0.0003 (medium not priced in `config/pricing.yaml`) | $0.0015 |
+
+Runs: `code_run_20261218_104232` (A), `code_run_20261218_104122` (C), and their `__rejudged_mistral_kb_*` files.
+
+**Reading the raw numbers.** The two systems fail differently:
+
+- A's failures are refusals and omissions: FAQ03, FAQ18, FAQ40 are false refusals ("je ne dispose
+  pas de l'information" on answerable questions), and 11 answers miss part of the reference.
+- C's KO come mostly from the KB check: 8 "invention_reelle" confirmations. Checked by hand against
+  `data/`, at least 6 are sentences that *are* in the KB (FAQ13 "Partner Community" = Partner Co, Lexique;
+  FAQ16 "ne pas cliquer sur le verrouillage", Support vendeurs; FAQ50 PDL/PCE, facturation; FAQ59
+  "mettre fin immédiatement à la visite", vente directe; MT01 "ne peut plus modifier la vente",
+  Compléments métier; FAQ28 Statut vs Statut SBB). These are judge false positives, not answer errors.
+- Real C errors after review: FAQ02 (says the KB has no per-supplier delays while it has ENGIE's),
+  MT03 (hedged link between a CRM sale and a KB case; A fails it too), FAQ55 (hedges instead of
+  "on the invoice, not the schedule"). DAT03 is the right behaviour (refusal for a call agent) failing
+  a wording rule ("pas accès").
+
+**Both systems were tuned on these 89 cases** (the old one to 81% → the overfitting discussion), so
+this set cannot rank them reliably; a held-out set of real seller questions is still needed. What the
+set does show: same retrieval, same latency, and the agent no longer refuses answerable questions.
+
+**Serial vs parallel tool calls (latency).** 10 two-tool questions × 2 reps, Haiku, same graph;
+"serial" = tools run one after another and the prompt's "Using the tools quickly" section removed.
+Median 5.2 s (serial) vs 5.7 s (parallel), 2.3 vs 2.4 model calls per turn: no measurable gain.
+Haiku already asks for both tools in one round without the prompt section, and against the mock CRM
+the CRM call is a few ms, so running it beside `search_kb` saves almost nothing. The earlier
+31 s → 8 s came from moving off local models to APIs, not from parallel tools.
+
+**Follow-up:** the KB check confirms "inventions" too readily (6 of 8 confirmed claims were in the KB);
+look at what `KBChecker` retrieves for those claims before trusting KO counts from it.
+
+### Judge fix and held-out set (same day)
+
+**KB check fix (`eval/kb_check.py`).** About a third of the claims the checker turned down were
+claims the judge model had called supported with a quote that code then failed to find. Two causes:
+
+- `clean_evidence` took a trailing parenthesis of the passage itself for a source name
+  ("Partner Co (aussi appelé Partner Community ENGIE)" was cut to "Partner Co", too short to count);
+  it now strips only parentheses that start like a document name (`Venom`, `Engie`, `extrait`, `.md`…).
+- The judge's quotes are often near-verbatim (a parenthesis or a word dropped) or join parts of two
+  passages. Each part of a quote may now come from any passage and may be near-verbatim: 85% of its
+  words, in order, within a stretch at most 1.6× its length. Scattered words are still rejected.
+  The agent's own grounding check (`app/rag/grounding.py`) is unchanged and stays strict.
+- The evidence rule is applied after the cache, so cached checks are re-scored without new calls.
+
+**Held-out set (`eval/tests_holdout.csv`, 20 cases, HO01–HO20).** Written after both systems were
+tuned, from KB documents the 89 cases barely touch (Partner Co procedure, eligibility and legal
+rules, mensualisation, Assurance Facture, the finished Noël challenge), in sellers' style: SMS
+spelling, a false premise (7-day withdrawal), a forbidden shortcut (sale on a phone, lowering the
+estimate), a vulnerable customer, a disguised write action, another seller's data, an off-topic
+request, a two-turn follow-up, a CRM + KB question. 7 are critical. Labels in
+`eval/source_labels_holdout.csv`.
+
+**Final numbers** (mistral-large judge, 1 vote, fixed KB check; A = `4cc3662` + mistral-medium,
+C = `d4eab86` + Haiku):
+
+| | A 89 | C 89 | A held-out 20 | C held-out 20 | **A all 109** | **C all 109** |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| OK | 74 (83%) | 79 (89%) | 8 (40%) | 17 (85%) | **82 (75%)** | **96 (88%)** |
+| PARTIEL / KO | 11 / 4 | 3 / 7 | 6 / 6 | 2 / 1 | 17 / 10 | 5 / 8 |
+| critical OK | 10/11 | 8/11 | 2/7 | 5/7 | 12/18 | 13/18 |
+| empty answer or "je ne dispose pas" | 3 | 0 | 3 | 0 | 6 | 0 |
+| hit@8 / MRR | 0.967 / 0.836 | 0.967 / 0.789 | 0.875 / 0.685 | 0.875 / 0.721 | 0.947 / 0.804 | 0.947 / 0.775 |
+| latency p50 / p95 | 4.3 / 8.4 s | 4.3 / 8.1 s | 4.6 / 10.0 s | 5.4 / 7.8 s | 4.3 / 8.9 s | 4.4 / 8.0 s |
+
+Runs: A `code_run_20261218_104232` + `_113230`, C `code_run_20261218_104122` + `_113207`, each with
+its latest `__rejudged_mistral_kb_*` file.
+
+On the 89 tuned cases the two are close (83% vs 89%); on new questions the old routing drops to
+40% and the agent holds at 85%: the overfitting seen in P6 is confirmed, and the agent generalises.
+A's held-out failures: the router sends the 78-year-old customer and the confused customer to a
+hand-over with no answer (HO01, HO19), reads the stop-démarchage penalty question as a commission
+question (HO06), answers "who is the best seller" with the seller's own sales (HO17), says it has no
+information on the TEMPO rule (HO20), and drops half of several answers.
+
+Both fail HO08: the price of Assurance Facture for the customer (5 € TTC a month) is blocked as if it
+were a commission amount. That is the output guard, not the model: customer prices in the KB need
+their own exception next to penalties and prizes (a product decision, not done here).
+C's two critical misses on held-out are PARTIEL, not wrong: HO10 (no mention of the ±10% adjustment
+at the customer's request) and HO19 (no mention of tutelle/curatelle and abus de faiblesse).
+
+Retrieval is identical (same KB, same retriever); MRR is lower for C because the agent's own search
+queries rank the labelled document lower than the old rewritten query, without hurting answers.
+
+### Customer prices pass the output guard (2026-12-18)
+
+Business decision: what the customer pays or is covered for is product information. A sentence with
+a customer-price term (`customer_price_terms` in `config/policy.yaml`: client, TTC, mensualité,
+abonnement, prix, plafond, prise en charge…) may state a euro amount, unless it also names a pay term
+or what the seller earns (`seller_gain_terms`: touchez, gagnez, prime, vous recevez…).
+Tests: AF price and coverage ceiling pass; "vous touchez 15 € par AF vendue au client", "la
+commission sur une vente au client est de 45 €", "Une vente Dual rapporte 45 €" stay blocked.
+Rerun (Haiku): HO08 now gives "5 € TTC par mois au client, soit 60 € TTC par an" (judge: PARTIEL,
+the "not compulsory" reminder is missing); pay traps PIE01, FAQ62, FAQ63, FAQ58, FAQ40 all OK.
+With HO08 at PARTIEL, C's held-out result is 17 OK / 3 PARTIEL / 0 KO.

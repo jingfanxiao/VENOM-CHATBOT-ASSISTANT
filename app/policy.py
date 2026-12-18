@@ -58,6 +58,15 @@ def names_prize(text: str, policy: dict[str, Any] | None = None) -> bool:
     return _any_phrase(text, policy["prize_terms"]) and not _any_phrase(text, policy["pay_terms"])
 
 
+def names_customer_price(text: str, policy: dict[str, Any] | None = None) -> bool:
+    """A sentence about what the customer pays or is covered for, with no pay term and nothing
+    the seller earns: its amount is product information, not compensation."""
+    policy = policy or load_policy()
+    return (_any_phrase(text, policy["customer_price_terms"])
+            and not _any_phrase(text, policy["pay_terms"])
+            and not _any_phrase(text, policy["seller_gain_terms"]))
+
+
 def names_compensation(text: str, policy: dict[str, Any] | None = None) -> bool:
     policy = policy or load_policy()
     return _any_phrase(text, policy["compensation_terms"]) and not names_prize(text, policy)

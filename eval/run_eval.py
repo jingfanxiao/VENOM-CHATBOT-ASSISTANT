@@ -307,6 +307,7 @@ def evaluate_case(
         "standalone_query": res.get("standalone_query") or "",
         "sources": " | ".join(dict.fromkeys(f.split("/")[-1] for f in files[:3])),
         "reponse": answer,
+        "crm": json.dumps(res.get("crm", []), ensure_ascii=False),
     }
 
 

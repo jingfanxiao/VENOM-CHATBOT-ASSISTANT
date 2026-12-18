@@ -129,7 +129,7 @@
 | `agent` | LLM + 工具（`AGENT_PROVIDER`：`mistral` 用 medium、失败退 small；`anthropic` 用 Claude Haiku 5.5） | 读完整对话（≤20 条），调工具，输出 JSON；`handover` 是必填字段（`none` / `wants_human` / `dissatisfied` / `compliance` / `action` / `unanswerable`）；CRM token 由代码注入，从不作为工具参数；非经理查别人销量、call 角色查数据由工具直接拒绝 |
 | `check_answer` | 确定性 | 知识库引用逐字核对（允许跨切块）；回复中的每个数字 / 日期必须来自已核对引用、CRM 结果、销售员的话或之前的回答；`answered` 必须有依据；与上一轮回答重复度 ≥ 0.9 判为重复 |
 | `escalation_check` | 确定性 | 代码强制理由（合规、写操作）优先于 agent 的 `handover`；回复里声称"已转交"但没有提议时补一个 `wants_human` 提议；后台角色不转 |
-| `output_guard` | 确定性 | 拦截 `€` 金额（法律罚款句除外）、声称已执行写操作、提示词泄露 → 固定回复；删除"je transmets / votre demande a été transmise"这类没有真正建单的句子 |
+| `output_guard` | 确定性 | 拦截 `€` 金额（法律罚款句、挑战赛奖品、客户价格句除外：说的是客户付多少或保障上限，且不出现佣金词和“您能拿到/赚”这类销售员收入词）、声称已执行写操作、提示词泄露 → 固定回复；删除"je transmets / votre demande a été transmise"这类没有真正建单的句子 |
 | `escalation_offer` → `create_ticket` | interrupt + LLM 摘要 + 确定性 | 征求确认 → 建工单 → 写发件箱（第五章） |
 
 **为什么改成 agent**：分类器 + 模板对"je peux plus""tu comprends?"这类真实口语只能靠不断加规则，越修越像过拟合；agent 能结合上下文理解和追问。红线不交给模型：工具全部只读，金额和写操作在输出端再拦一次，事实由代码逐字核对，转人工必须销售员点确认。

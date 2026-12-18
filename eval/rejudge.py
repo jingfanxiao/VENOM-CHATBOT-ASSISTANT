@@ -56,7 +56,8 @@ def rejudge(
         problems = rule_problems(answer, case)
         if (row.get("regles") or "").startswith("exception"):
             problems.append(row["regles"])
-        judgment = judge_fn(case, questions, answer) if answer.strip() else None
+        crm = {"crm": json.loads(row["crm"])} if row.get("crm") and isinstance(judge_fn, GroundedJudge) else {}
+        judgment = judge_fn(case, questions, answer, **crm) if answer.strip() else None
         new = {
             "id": row["id"],
             "categorie": case.get("categorie", ""),
@@ -75,6 +76,9 @@ def rejudge(
             "hit": _to_float(row.get("hit")),
             "rr": _to_float(row.get("rr")),
             "latency_s": _to_float(row.get("latency_s")),
+            "statut": row.get("statut", ""),
+            "route": row.get("route", ""),
+            "offre_transfert": row.get("offre_transfert", ""),
             "question": case.get("tours", ""),
             "reponse": answer,
         }

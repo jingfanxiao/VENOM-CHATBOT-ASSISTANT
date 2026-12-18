@@ -21,11 +21,12 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
 from app.llm import message_text
-from app.rag.grounding import quote_in_passage
+from app.rag.grounding import ELLIPSIS, MIN_QUOTE_CHARS, normalize, quote_in_passage
 
 CACHE_PATH = Path(__file__).resolve().parent / ".cache" / "kb_checks.jsonl"
 
@@ -63,8 +64,10 @@ Réponds uniquement en JSON :
 STATUSES = ("soutenu", "non_soutenu", "citation")
 CRM_CATEGORIES = ("data", "acces")
 SUPPORTED_CLASSES = ("ajout_soutenu", "citation_seule", "aucun_ajout")
-_SOURCE_SUFFIX = re.compile(r"\s*(?:\((?:[^()]*(?:Venom|Engie|ENGIE|extrait|Document)[^()]*)\)|[—–-]+\s*extrait.*)$",
-                            re.IGNORECASE)
+# A trailing "(Venom - Suivi des contrats ENGIE)" or "— extrait …" names the source; a trailing
+# parenthesis of the passage itself ("(aussi appelé Partner Community ENGIE)") is kept.
+_SOURCE_SUFFIX = re.compile(r"\s*(?:\((?:Venom|Engie|ENGIE|\d+\s+Engie|extrait|Document|source)\b[^()]*\)"
+                            r"|\([^()]*\.md\)|[—–-]+\s*extrait.*)$", re.IGNORECASE)
 
 
 def clean_evidence(text: str) -> str:
@@ -74,9 +77,42 @@ def clean_evidence(text: str) -> str:
     return text
 
 
+FUZZY_COVERAGE = 0.85  # share of the quoted words found, in order, in one stretch of a passage
+FUZZY_SPAN = 1.6  # that stretch may be at most this much longer than the quote
+
+
+def _piece_found(piece: str, passages: list[str]) -> bool:
+    """Verbatim, or nearly: the judge's quotes often drop a parenthesis or a word of the
+    passage ("« Validé » dans la colonne Statut et encore…" for "… Statut (le call a validé)
+    et encore…"). Words are matched in order; most of them must be found, close together."""
+    words = piece.split()
+    for passage in passages:
+        haystack = normalize(passage)
+        if piece in haystack:
+            return True
+        hay = haystack.split()
+        blocks = [b for b in SequenceMatcher(None, words, hay, autojunk=False).get_matching_blocks() if b.size]
+        if not blocks:
+            continue
+        matched = sum(b.size for b in blocks)
+        span = blocks[-1].b + blocks[-1].size - blocks[0].b
+        if matched >= FUZZY_COVERAGE * len(words) and span <= FUZZY_SPAN * len(words):
+            return True
+    return False
+
+
 def evidence_in_passages(evidence: str, passages: list[str]) -> bool:
+    """Every part of the quote (split at "[...]" and sentence ends) must be found in a passage.
+
+    Unlike the agent's grounding check (app/rag/grounding.py), which stays strict, the judge's
+    check accepts near-verbatim parts and parts taken from different passages: here the quote
+    only has to show that the claim is in the knowledge base."""
     quote = clean_evidence(evidence)
-    return any(quote_in_passage(quote, passage) for passage in passages)
+    if any(quote_in_passage(quote, passage) for passage in passages):
+        return True
+    pieces = [normalize(s) for part in ELLIPSIS.split(quote) for s in re.split(r"(?<=[.!?;])\s+", part)]
+    pieces = [p for p in pieces if len(p) >= MIN_QUOTE_CHARS]
+    return bool(pieces) and all(_piece_found(p, passages) for p in pieces)
 
 
 def classify(claims: list[dict[str, Any]]) -> str:
@@ -88,6 +124,25 @@ def classify(claims: list[dict[str, Any]]) -> str:
     if counts["citation"]:
         return "citation_seule"
     return "aucun_ajout"
+
+
+def verify_evidence(result: dict[str, Any], passages: list[str]) -> dict[str, Any]:
+    """Code decides: a claim the model calls supported counts only if its quote is found.
+    Applied to fresh and cached results alike (older cache entries carry the model's
+    "soutenu" as ``preuve_introuvable``)."""
+    if result.get("classe") == "erreur":
+        return dict(result)
+    claims = []
+    for c in result.get("claims", []):
+        claim = {k: v for k, v in c.items() if k != "preuve_introuvable"}
+        said_supported = c["statut"] == "soutenu" or c.get("preuve_introuvable")
+        if said_supported:
+            found = evidence_in_passages(claim["preuve"], passages)
+            claim["statut"] = "soutenu" if found else "non_soutenu"
+            if not found:
+                claim["preuve_introuvable"] = True  # the model says supported, the quote is not there
+        claims.append(claim)
+    return {**result, "classe": classify(claims), "claims": claims}
 
 
 class KBChecker:
@@ -158,9 +213,10 @@ class KBChecker:
         )
         key = hashlib.sha256(f"{self.model}\n{prompt}".encode()).hexdigest()
         with self.lock:
-            if key in self.store:
-                return dict(self.store[key])
-        result = self._ask(prompt, passages)
+            cached = self.store.get(key)
+        if cached is not None:
+            return verify_evidence(cached, passages)
+        result = verify_evidence(self._ask(prompt), passages)
         if result["classe"] != "erreur" and self.cache_path:
             with self.lock:
                 self.store[key] = result
@@ -169,7 +225,7 @@ class KBChecker:
                     f.write(json.dumps({"key": key, "id": case.get("id"), "result": result}, ensure_ascii=False) + "\n")
         return result
 
-    def _ask(self, prompt: str, passages: list[str], max_attempts: int = 4) -> dict[str, Any]:
+    def _ask(self, prompt: str, max_attempts: int = 4) -> dict[str, Any]:
         wait = 5.0
         for attempt in range(1, max_attempts + 1):
             try:
@@ -186,9 +242,6 @@ class KBChecker:
                              "preuve": str(c.get("preuve", ""))[:300]}
                     if claim["statut"] not in STATUSES:
                         claim["statut"] = "non_soutenu"
-                    if claim["statut"] == "soutenu" and not evidence_in_passages(claim["preuve"], passages):
-                        claim["statut"] = "non_soutenu"  # the model says supported, the quote is not there
-                        claim["preuve_introuvable"] = True
                     claims.append(claim)
                 return {"classe": classify(claims), "claims": claims}
             except Exception as exc:  # noqa: BLE001 - rate limits, malformed JSON

@@ -82,3 +82,25 @@ def test_a_prize_question_is_not_a_compensation_question() -> None:
     assert "compensation" not in turn_rules("Combien je gagne au challenge de Noël ?")["constraints"]
     assert "compensation" in turn_rules("Combien je gagne par vente ?")["constraints"]
     assert "compensation" in turn_rules("Combien je gagne de commission au challenge ?")["constraints"]
+
+
+# --- the customer's price is product information (business decision 2026-12-18) ------------
+
+def test_customer_price_passes_the_output_guard() -> None:
+    from app.nodes.guard import check_output
+
+    af = ("L'Assurance Facture coûte 5 € TTC par mois au client, soit 60 € TTC par an. "
+          "Rappelez que le service n'est pas obligatoire.")
+    assert check_output(af) == (af, [])
+    ceiling = "Plafond de prise en charge : 5 000 €."
+    assert check_output(ceiling) == (ceiling, [])
+
+
+def test_seller_earnings_stay_blocked_even_next_to_the_customer() -> None:
+    from app.nodes.guard import check_output
+
+    for text in ("Pour chaque Assurance Facture vendue au client, vous touchez 15 €.",
+                 "La commission sur une vente au client est de 45 €.",
+                 "Vous gagnez 20 € de prime par client signé.",
+                 "Une vente Dual rapporte 45 €."):
+        assert check_output(text)[1] == ["euro_amount"], text
