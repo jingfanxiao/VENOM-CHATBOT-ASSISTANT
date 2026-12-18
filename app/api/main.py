@@ -6,6 +6,11 @@ POST /chat                       one turn, streamed as Server-Sent Events
 POST /chat/escalation            the seller's answer to a hand-over offer (same stream)
 GET  /conversations/{id}         history of one of the caller's conversations
 GET  /bo, /bo/api/tickets[/ref]  back-office workbench (role "backoffice")
+POST /bo/api/tickets/{ref}/reply the back-office answers; delivered to the seller by the outbox
+GET  /events                     the seller's notification stream (SSE): back-office replies
+GET  /tickets                    the caller's tickets
+POST /tickets/{ref}/close        the seller: the reply solved it
+POST /tickets/{ref}/reopen       the seller: not solved, back to the back-office (same ticket)
 GET  /health                     database and CRM reachability
 POST /dev/login                  dev only: CRM token for a test user (demo page)
 GET  /                           demo chat page
@@ -22,10 +27,11 @@ The answer is streamed only after output_guard has checked it. Token-by-token st
 from the model would show text that the grounding gate or the guard may still reject.
 """
 
+import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
@@ -38,15 +44,19 @@ from sqlalchemy import create_engine, text
 
 from app.api.auth import Seller, current_seller
 from app.api.schemas import (
+    BoReply,
     ChatRequest,
     ChatResult,
     ConversationHistory,
     EscalationReply,
     Message,
+    Reopen,
 )
 from app.api.sse import chunks, sse
 from app.config import get_settings
 from app.escalation import store as ticket_store
+from app.escalation.presence import SellerChannels
+from app.escalation.store import TicketStateError
 from app.escalation.summary import context_window
 from app.graph import build_graph
 from app.policy import fixed_reply
@@ -70,21 +80,23 @@ STEP_LABELS = {
 async def lifespan(app: FastAPI):
     worker = None
     if not hasattr(app.state, "graph"):  # tests inject their own graph and run no worker
-        import asyncio
-
+        from app.escalation.delivery import ReplyDelivery
         from app.escalation.notifier import EmailNotifier
         from app.escalation.outbox import run_forever
         from app.memory import get_checkpointer
 
         app.state.graph = build_graph(get_checkpointer())
-        worker = asyncio.create_task(run_forever(ticket_store.get_ticket_store(), EmailNotifier(),
-                                                 get_settings().outbox_poll_seconds))
+        store, notifier = ticket_store.get_ticket_store(), EmailNotifier()
+        replies = ReplyDelivery(app.state.graph, app.state.channels, notifier, store)
+        worker = asyncio.create_task(run_forever(store, notifier, get_settings().outbox_poll_seconds, replies))
     yield
     if worker:
         worker.cancel()
 
 
-app = FastAPI(title="Venom AI Assistant", version="0.5", lifespan=lifespan)
+app = FastAPI(title="Venom AI Assistant", version="0.6", lifespan=lifespan)
+app.state.channels = SellerChannels()  # open /events streams: who is online (P8)
+HEARTBEAT_SECONDS = 20.0
 
 
 def get_graph(request: Request) -> Any:
@@ -135,7 +147,7 @@ def run_turn(graph: Any, conversation_id: str, message: str, seller: Seller,
 
     yield sse("meta", {"conversation_id": conversation_id})
     last_label = ""
-    context = ChatContext(crm_token=seller.token)
+    context = ChatContext(crm_token=seller.token, seller_email=seller.email)
     if resume is not None:
         graph_input: Any = Command(resume=resume)
     else:
@@ -247,6 +259,82 @@ def ticket_detail(
     ticket["conversation"] = messages if full else context_window(messages, ref=ref)
     ticket["conversation_total"] = len(messages)
     return ticket
+
+
+@app.post("/bo/api/tickets/{ref}/reply")
+def reply_ticket(ref: str, body: BoReply, bo: Annotated[Seller, Depends(back_office)]) -> dict[str, Any]:
+    """Saves the reply and queues its delivery; the outbox worker delivers it within seconds."""
+    try:
+        return ticket_store.get_ticket_store().reply(ref, body.text.strip(), bo.login)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="ticket not found") from exc
+    except TicketStateError as exc:
+        raise HTTPException(status_code=409, detail="ticket already answered or closed") from exc
+
+
+@app.get("/tickets")
+def my_tickets(seller: Annotated[Seller, Depends(current_seller)]) -> list[dict[str, Any]]:
+    keep = ("ref", "conversation_id", "status", "question", "human_reply", "created_at", "resolved_at")
+    return [{k: t[k] for k in keep} for t in ticket_store.get_ticket_store().list_for_seller(seller.login)]
+
+
+@app.post("/tickets/{ref}/close")
+def close_ticket(ref: str, seller: Annotated[Seller, Depends(current_seller)]) -> dict[str, str]:
+    try:
+        ticket = ticket_store.get_ticket_store().close(ref, seller.login)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="ticket not found") from exc
+    except TicketStateError as exc:
+        raise HTTPException(status_code=409, detail="ticket not waiting for your answer") from exc
+    return {"ref": ref, "status": ticket["status"]}
+
+
+@app.post("/tickets/{ref}/reopen")
+def reopen_ticket(
+    ref: str,
+    body: Reopen,
+    seller: Annotated[Seller, Depends(current_seller)],
+    graph: Annotated[Any, Depends(get_graph)],
+) -> dict[str, str]:
+    """Not solved: the same ticket goes back to the back-office with the seller's message."""
+    try:
+        ticket = ticket_store.get_ticket_store().reopen(ref, seller.login, body.message.strip())
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="ticket not found") from exc
+    except TicketStateError as exc:
+        raise HTTPException(status_code=409, detail="ticket not waiting for your answer") from exc
+    note = fixed_reply("ticket_reopened", ref=ref)
+    graph.update_state(_config(ticket["conversation_id"]), {"messages": [
+        {"role": "user", "content": body.message.strip(), "ticket": ref},
+        {"role": "assistant", "content": note, "ticket": ref}]}, as_node="output_guard")
+    return {"ref": ref, "status": ticket["status"], "message": note}
+
+
+@app.get("/events")
+async def events(request: Request, seller: Annotated[Seller, Depends(current_seller)]) -> StreamingResponse:
+    """The seller's notification stream. Open = online: a reply is pushed here, not e-mailed.
+
+    A comment line every HEARTBEAT_SECONDS keeps proxies from closing it and lets the server
+    notice a closed page (the write fails, the stream is dropped).
+    """
+    channels: SellerChannels = request.app.state.channels
+
+    async def stream() -> AsyncIterator[str]:
+        queue = channels.connect(seller.login)
+        try:
+            yield sse("ready", {"login": seller.login})
+            while True:
+                try:
+                    event, data = await asyncio.wait_for(queue.get(), timeout=HEARTBEAT_SECONDS)
+                except TimeoutError:
+                    yield ": ping\n\n"
+                    continue
+                yield sse(event, data)
+        finally:
+            channels.disconnect(seller.login, queue)
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.get("/bo", include_in_schema=False)

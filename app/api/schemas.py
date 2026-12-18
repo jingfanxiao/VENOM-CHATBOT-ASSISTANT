@@ -32,6 +32,16 @@ class EscalationReply(BaseModel):
 class Message(BaseModel):
     role: str
     content: str
+    author: str | None = None  # "back-office" for a reply written back from the workbench (P8)
+    ticket: str | None = None
+
+
+class BoReply(BaseModel):
+    text: str = Field(..., min_length=1, max_length=4000)
+
+
+class Reopen(BaseModel):
+    message: str = Field(..., min_length=1, max_length=2000)
 
 
 class ConversationHistory(BaseModel):

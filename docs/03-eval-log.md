@@ -740,3 +740,27 @@ Then two problems on the prize questions:
 
 Live replay (Haiku): Halloween prizes and Christmas rules both answered on the first attempt with no
 correction, marked as finished; a commission question is still refused. 193 tests.
+
+## P8: back-office replies delivered to the seller (2026-12-18)
+
+The workbench reply, its delivery and the seller's close / reopen are in place (design and
+differences in docs/01-architecture.md, section on the hand-over). 204 tests, 11 of them new:
+store transitions on PostgreSQL, push vs e-mail routing, idempotent write-back, SMTP failure retried,
+offline seller without e-mail retried, a pending hand-over offer kept, the agent seeing the reply,
+API roles and ownership.
+
+End-to-end check on ports 8010 / 8011 with Mailpit (Haiku), ticket VN-1007:
+
+| Step | Result |
+|---|---|
+| Seller asks for the back-office, confirms | ticket created, BO e-mail sent |
+| BO replies, seller's chat open | reply in the chat within a few seconds, "delivered: chat" on the ticket |
+| Seller: "Ce n'est pas réglé" + message | same ticket OPEN again, "Relance vendeur" e-mail to the BO |
+| BO replies again, chat closed | e-mail to the seller with a link back to the conversation |
+| Link opened | conversation restored, actions only under the latest reply; "C'est réglé" closes the ticket |
+| "Le back-office m'appelle à quelle heure ?" | "demain entre 14h et 15h, selon sa réponse sur le ticket VN-1007", no tool call |
+
+Fault seen live: an older API process on :8000 shared the outbox and claimed the second delivery
+("unknown outbox kind"); the row was retried 30 s later and delivered by the new process. All API
+processes must run the same version. The first follow-up answer also mixed knowledge-base facts into
+the back-office reply and dropped "demain"; the prompt line now says to answer from that reply alone.

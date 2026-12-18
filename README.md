@@ -66,8 +66,9 @@ Two terminal windows stay open: one for the mock CRM, one for the assistant.
 
 Open http://localhost:8000, pick a test user and ask a question.
 
-- Back-office workbench (hand-over tickets): http://localhost:8000/bo
-- E-mails sent by the assistant (BO notifications): http://localhost:8025 (Mailpit)
+- Back-office workbench (hand-over tickets, reply to the seller): http://localhost:8000/bo
+- E-mails sent by the assistant (BO notifications, replies to offline sellers): http://localhost:8025 (Mailpit)
+- A reply reaches the seller's open chat page at once; with the page closed it goes by e-mail, with a link back to the conversation
 
 - Health check: http://localhost:8000/health should return `{"status":"ok","checks":{"database":"ok","crm":"ok"}}`
 - API docs: http://localhost:8000/docs and http://localhost:8001/docs (mock CRM)
@@ -93,6 +94,7 @@ cd ~/venom-assistant-code && docker compose stop db mailpit
 | `EmbeddingMismatch` in the logs | The KB was built with another embedding model: run `python -m app.rag.ingest` again |
 | "Session expirée" | Tokens last 15 minutes; pick the user again in the left panel to log in again |
 | Workbench shows "CRM simulé injoignable" or 404 at login | The back-office user is new: redo step 3 (seed) |
+| BO reply never reaches the seller, ticket notification shows `unknown outbox kind` | An older API process shares the outbox: restart every API process (and the mock CRM, which signs the seller's e-mail into the token) |
 | Ticket created but no e-mail in Mailpit | `docker compose up -d mailpit`; the outbox retries by itself (30 s, 60 s, 120 s...) |
 
 ## Tests and evaluation

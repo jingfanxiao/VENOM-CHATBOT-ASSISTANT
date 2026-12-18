@@ -24,6 +24,8 @@ REASON_LABELS = {
 class Notifier(Protocol):
     def notify_bo(self, ticket: dict[str, Any]) -> None: ...
 
+    def notify_seller(self, ticket: dict[str, Any], reply: str) -> None: ...
+
 
 def bo_email(ticket: dict[str, Any]) -> EmailMessage:
     """The notification: no end-customer data, a link to the ticket in the workbench."""
@@ -32,7 +34,8 @@ def bo_email(ticket: dict[str, Any]) -> EmailMessage:
     msg = EmailMessage()
     msg["From"] = settings.mail_from
     msg["To"] = settings.bo_mailbox
-    msg["Subject"] = f"[{ticket['ref']}] Question vendeur : {question[:60]}"
+    reopened = ticket.get("status") == "OPEN" and any(e["kind"] == "reopened" for e in ticket.get("events") or [])
+    msg["Subject"] = f"[{ticket['ref']}] {'Relance' if reopened else 'Question'} vendeur : {question[:60]}"
     attempt = redact(ticket.get("ai_attempt"))
     lines = [
         f"Nouveau ticket {ticket['ref']} de {ticket['user_login']} ({ticket['role']}).",
@@ -44,8 +47,35 @@ def bo_email(ticket: dict[str, Any]) -> EmailMessage:
     ]
     if attempt:
         lines += ["", f"Réponse déjà donnée par l'assistant : {attempt}"]
+    if reopened:
+        last = [e["data"].get("message", "") for e in ticket["events"] if e["kind"] == "reopened"][-1]
+        lines += ["", f"Le vendeur indique que la réponse ne règle pas sa demande : {redact(last)}"]
     lines += ["", f"Traiter le ticket : {settings.public_base_url}/bo#{ticket['ref']}"]
     msg.set_content("\n".join(lines))
+    return msg
+
+
+def seller_email(ticket: dict[str, Any], reply: str) -> EmailMessage:
+    """The reply for a seller who is not online, with a link back to the conversation.
+
+    The reply is the back-office's own text, sent to the seller who asked: it is not redacted.
+    """
+    settings = get_settings()
+    msg = EmailMessage()
+    msg["From"] = settings.mail_from
+    msg["To"] = ticket["seller_email"]
+    msg["Subject"] = f"[{ticket['ref']}] Réponse du back-office à votre demande"
+    msg.set_content("\n".join([
+        "Bonjour,",
+        "",
+        f"Le back-office a répondu à votre demande {ticket['ref']} :",
+        f"« {ticket['question']} »",
+        "",
+        reply,
+        "",
+        f"Retrouver la conversation : {settings.public_base_url}/?conversation={ticket['conversation_id']}",
+        "Dans la conversation, indiquez si la réponse règle votre demande.",
+    ]))
     return msg
 
 
@@ -57,3 +87,7 @@ class EmailNotifier:
     def notify_bo(self, ticket: dict[str, Any]) -> None:
         with smtplib.SMTP(self.host, self.port, timeout=self.timeout) as smtp:
             smtp.send_message(bo_email(ticket))
+
+    def notify_seller(self, ticket: dict[str, Any], reply: str) -> None:
+        with smtplib.SMTP(self.host, self.port, timeout=self.timeout) as smtp:
+            smtp.send_message(seller_email(ticket, reply))

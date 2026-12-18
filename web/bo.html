@@ -38,6 +38,12 @@
   textarea { width: 100%; height: 90px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
   .empty { color: var(--muted); padding: 24px; }
   ul.plain { margin: 0; padding-left: 18px; }
+  .send { margin-top: 8px; padding: 7px 16px; border: 0; border-radius: 8px; background: var(--brand); color: #fff; cursor: pointer; }
+  .send:disabled { opacity: .5; cursor: default; }
+  .thread .item { border-left: 3px solid var(--line); padding: 4px 10px; margin: 8px 0; white-space: pre-wrap; }
+  .thread .item.replied { border-color: var(--ok); }
+  .thread .item.reopened { border-color: var(--warn); }
+  .error { color: var(--bad); font-size: 13px; }
 </style>
 </head>
 <body>
@@ -45,6 +51,7 @@
   <h1>Tickets back-office</h1>
   <div class="tabs">
     <button data-status="OPEN" class="on">À traiter</button>
+    <button data-status="RESOLVED">Répondus</button>
     <button data-status="">Tous</button>
   </div>
   <button id="refresh" class="tabs">↻</button>
@@ -70,11 +77,13 @@ function el(tag, cls, text) {
 }
 const when = (iso) => new Date(iso).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" });
 
-async function api(path) {
-  const r = await fetch(path, { headers: { Authorization: "Bearer " + token } });
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? { headers: { Authorization: "Bearer " + token } } : {
+    method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify(body) });
   if (!r.ok) throw new Error(r.status);
   return r.json();
 }
+const EVENT_LABELS = { replied: "Réponse du back-office", reopened: "Relance du vendeur", closed: "Clos par le vendeur" };
 
 async function login() {
   // Dev only: stands in for the company's back-office login.
@@ -132,7 +141,7 @@ async function openTicket(ref, full = false) {
     ? `Conversation avant le transfert (${t.conversation.length} sur ${t.conversation_total} messages)`
     : `Conversation complète (${t.conversation_total} messages)`));
   for (const m of t.conversation) {
-    const msg = el("div", "msg " + m.role); msg.append(el("b", null, m.role === "user" ? "Vendeur" : "Assistant"), el("span", null, m.content));
+    const msg = el("div", "msg " + m.role); msg.append(el("b", null, m.role === "user" ? "Vendeur" : m.author === "back-office" ? "Back-office" : "Assistant"), el("span", null, m.content));
     conv.appendChild(msg);
   }
   if (partial) {
@@ -148,9 +157,41 @@ async function openTicket(ref, full = false) {
                                     + (n.last_error ? ` · erreur : ${n.last_error}` : "") + ` · ${n.attempts} essai(s)`));
   }
   notif.appendChild(ul); cards.push(notif);
+  // Exchanges after the hand-over: replies, the seller's follow-ups, delivery channel
+  const exchanges = t.events.filter((e) => e.kind in EVENT_LABELS);
+  if (exchanges.length) {
+    const thread = el("div", "card thread"); thread.appendChild(el("h3", null, "Échanges"));
+    for (const e of t.events) {
+      if (e.kind in EVENT_LABELS) {
+        const item = el("div", "item " + e.kind);
+        item.append(el("div", "small", `${EVENT_LABELS[e.kind]} · ${e.actor} · ${when(e.created_at)}`));
+        const text = e.data.text || e.data.message;
+        if (text) item.appendChild(el("div", null, text));
+        thread.appendChild(item);
+      } else if (e.kind === "delivered") {
+        thread.appendChild(el("div", "small", `↳ remise au vendeur ${e.data.channel === "chat" ? "dans le chat (en ligne)" : "par e-mail"} · ${when(e.created_at)}`));
+      }
+    }
+    cards.push(thread);
+  }
   const reply = el("div", "card");
-  const area = el("textarea"); area.placeholder = "La réponse au vendeur sera disponible à l'étape suivante (P8)."; area.disabled = true;
-  reply.append(el("h3", null, "Réponse au vendeur"), area);
+  reply.appendChild(el("h3", null, "Réponse au vendeur"));
+  if (t.status === "OPEN" || t.status === "IN_PROGRESS") {
+    const area = el("textarea"); area.placeholder = "Votre réponse : elle est envoyée telle quelle au vendeur, dans le chat s'il est en ligne, sinon par e-mail.";
+    const send = el("button", "send", "Envoyer au vendeur");
+    const err = el("div", "error");
+    send.addEventListener("click", async () => {
+      const text = area.value.trim();
+      if (!text) { area.focus(); return; }
+      send.disabled = true;
+      try { await api("/bo/api/tickets/" + encodeURIComponent(ref) + "/reply", { text }); }
+      catch (e) { err.textContent = e.message === "409" ? "Ce ticket a déjà reçu une réponse." : "Envoi impossible (" + e.message + ")."; send.disabled = false; return; }
+      await loadList(); await openTicket(ref);
+    });
+    reply.append(area, send, err);
+  } else {
+    reply.appendChild(el("div", "small", t.status === "CLOSED" ? "Ticket clos par le vendeur." : "Réponse envoyée : en attente du retour du vendeur."));
+  }
   cards.push(reply);
   detail.replaceChildren(...cards);
 }

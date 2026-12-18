@@ -18,6 +18,7 @@ class Seller:
     login: str
     role: str
     token: str
+    email: str | None = None  # signed by the portal like the rest; used for offline delivery (P8)
 
 
 def current_seller(authorization: str | None = Header(default=None)) -> Seller:
@@ -30,4 +31,4 @@ def current_seller(authorization: str | None = Header(default=None)) -> Seller:
         raise HTTPException(status_code=401, detail="token expired") from exc
     except jwt.InvalidTokenError as exc:
         raise HTTPException(status_code=401, detail="invalid token") from exc
-    return Seller(login=claims["sub"], role=claims["role"], token=token)
+    return Seller(login=claims["sub"], role=claims["role"], token=token, email=claims.get("email"))

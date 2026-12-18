@@ -149,4 +149,4 @@ if get_settings().env == "dev":
         if found is None:
             raise HTTPException(status_code=404, detail="unknown user")
         return {"login": found.login, "role": found.role,
-                "token": issue_token(found.login, found.role, found.team_id)}
+                "token": issue_token(found.login, found.role, found.team_id, email=found.email)}

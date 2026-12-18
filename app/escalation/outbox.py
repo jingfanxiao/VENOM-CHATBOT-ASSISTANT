@@ -9,19 +9,23 @@ commit, the e-mail is sent again on restart. A duplicate notification is harmles
 
 import asyncio
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
 
 from app.escalation.notifier import Notifier
 from app.escalation.store import TicketStore
 
+if TYPE_CHECKING:
+    from app.escalation.delivery import ReplyDelivery
+
 logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 5
 BASE_DELAY_SECONDS = 30
 
 
-def process_once(store: TicketStore, notifier: Notifier, batch: int = 10) -> dict[str, int]:
+def process_once(store: TicketStore, notifier: Notifier, batch: int = 10,
+                 replies: "ReplyDelivery | None" = None) -> dict[str, int]:
     counts = {"sent": 0, "retry": 0, "dead": 0}
     with store.engine.begin() as conn:
         rows = conn.execute(text("""
@@ -31,7 +35,7 @@ def process_once(store: TicketStore, notifier: Notifier, batch: int = 10) -> dic
         """), {"batch": batch}).all()
         for row in rows:
             try:
-                deliver(store, notifier, row.kind, row.payload)
+                deliver(store, notifier, row.kind, row.payload, replies)
             except Exception as exc:  # noqa: BLE001 - any failure is retried, then marked DEAD
                 attempts = row.attempts + 1
                 dead = attempts >= MAX_ATTEMPTS
@@ -51,21 +55,27 @@ def process_once(store: TicketStore, notifier: Notifier, batch: int = 10) -> dic
     return counts
 
 
-def deliver(store: TicketStore, notifier: Notifier, kind: str, payload: dict[str, Any]) -> None:
+def deliver(store: TicketStore, notifier: Notifier, kind: str, payload: dict[str, Any],
+            replies: "ReplyDelivery | None" = None) -> None:
     if kind == "email_bo":
         ticket = store.get(payload["ref"])
         if ticket is None:
             raise LookupError(f"ticket {payload['ref']} not found")
         notifier.notify_bo(ticket)
+    elif kind == "deliver_reply":
+        if replies is None:
+            raise RuntimeError("no reply delivery configured")
+        replies.deliver(payload)
     else:
         raise ValueError(f"unknown outbox kind {kind!r}")
 
 
-async def run_forever(store: TicketStore, notifier: Notifier, every_seconds: float = 5) -> None:
+async def run_forever(store: TicketStore, notifier: Notifier, every_seconds: float = 5,
+                      replies: "ReplyDelivery | None" = None) -> None:
     """Background loop started with the API (one process is enough for the demo)."""
     while True:
         try:
-            counts = await asyncio.to_thread(process_once, store, notifier)
+            counts = await asyncio.to_thread(process_once, store, notifier, 10, replies)
             if any(counts.values()):
                 logger.info("outbox: %s", counts)
         except Exception:  # the loop must survive a database restart

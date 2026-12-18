@@ -41,6 +41,15 @@
   .offer button.yes { background: var(--brand); color: #fff; }
   .offer button:disabled { opacity: .5; cursor: default; }
   .bo-link { font-size: 13px; color: var(--muted); }
+  .bot.from-bo { border-color: var(--ok); border-left: 4px solid var(--ok); }
+  .from-bo .author { font-size: 12px; font-weight: 600; color: var(--ok); margin-bottom: 4px; }
+  .ticket-actions { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .ticket-actions button { padding: 6px 14px; border-radius: 8px; border: 1px solid var(--ok); background: #fff; cursor: pointer; }
+  .ticket-actions button.yes { background: var(--ok); color: #fff; }
+  .ticket-actions textarea { flex-basis: 100%; height: 60px; }
+  .ticket-actions .done { font-size: 13px; color: var(--muted); }
+  .notice { align-self: center; font-size: 13px; padding: 8px 12px; border-radius: 8px; background: var(--brand-soft); cursor: pointer; }
+  .live { font-size: 12px; color: var(--muted); }
   form { display: flex; gap: 10px; padding: 16px 24px; border-top: 1px solid var(--line); background: var(--panel); }
   textarea { flex: 1; resize: none; height: 48px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
   form button { padding: 0 20px; border: 0; border-radius: 10px; background: var(--brand); color: #fff; cursor: pointer; }
@@ -65,6 +74,7 @@
       </select>
     </div>
     <div class="who" id="who">Connexion…</div>
+    <div class="live" id="live">Notifications : hors ligne</div>
     <div class="examples">
       <label>Exemples</label>
       <button>Quel est le délai de rétractation ?</button>
@@ -91,7 +101,7 @@
 const log = document.getElementById("log");
 const input = document.getElementById("input");
 const send = document.getElementById("send");
-let token = null, conversationId = null;
+let token = null, conversationId = null, events = null, ticketStatus = {};
 
 // The conversation lives in PostgreSQL (LangGraph checkpointer); the page only keeps its id,
 // per login, in sessionStorage: survives a refresh, gone when the tab is closed.
@@ -108,7 +118,95 @@ async function restore(user) {
   const r = await fetch("/conversations/" + encodeURIComponent(id), { headers: { "Authorization": "Bearer " + token } });
   if (!r.ok) { sessionStorage.removeItem(savedKey(user)); return; }  // expired, or not this seller's
   conversationId = id;
-  for (const m of (await r.json()).messages) bubble(m.role === "user" ? "user" : "bot", m.content);
+  const messages = (await r.json()).messages;
+  await loadTickets();
+  // actions only under the latest reply of a ticket that waits for the seller's answer
+  const lastReply = {};
+  messages.forEach((m, i) => { if (m.author === "back-office") lastReply[m.ticket] = i; });
+  messages.forEach((m, i) => {
+    if (m.author === "back-office") boBubble(m.content, m.ticket, lastReply[m.ticket] === i && ticketStatus[m.ticket] === "RESOLVED");
+    else bubble(m.role === "user" ? "user" : "bot", m.content);
+  });
+}
+async function loadTickets() {
+  const r = await fetch("/tickets", { headers: { "Authorization": "Bearer " + token } });
+  ticketStatus = {};
+  if (r.ok) for (const t of await r.json()) ticketStatus[t.ref] = t.status;
+}
+// ---- back-office replies (P8): pushed on /events while the page is open, e-mailed otherwise
+function boBubble(content, ref, withActions) {
+  const div = bubble("bot from-bo", "");
+  const author = document.createElement("div"); author.className = "author"; author.textContent = "Réponse du back-office · " + ref;
+  const body = document.createElement("div");
+  body.textContent = content.replace(/^Réponse du back-office — ticket [A-Z]+-\d+ :\n/, "");
+  div.append(author, body);
+  if (withActions) ticketActions(div, ref);
+  return div;
+}
+function ticketActions(div, ref) {
+  const box = document.createElement("div"); box.className = "ticket-actions";
+  const yes = document.createElement("button"); yes.className = "yes"; yes.textContent = "C'est réglé";
+  const no = document.createElement("button"); no.textContent = "Ce n'est pas réglé";
+  const done = (text) => { box.replaceChildren(Object.assign(document.createElement("span"), { className: "done", textContent: text })); };
+  yes.addEventListener("click", async () => {
+    const r = await fetch(`/tickets/${encodeURIComponent(ref)}/close`, { method: "POST", headers: { "Authorization": "Bearer " + token } });
+    done(r.ok ? "Ticket clos. Merci !" : "Ce ticket n'attend plus de réponse.");
+  });
+  no.addEventListener("click", () => {
+    const area = document.createElement("textarea"); area.placeholder = "Qu'est-ce qui ne règle pas votre demande ?";
+    const sendIt = document.createElement("button"); sendIt.className = "yes"; sendIt.textContent = "Renvoyer au back-office";
+    sendIt.addEventListener("click", async () => {
+      const message = area.value.trim();
+      if (!message) { area.focus(); return; }
+      const r = await fetch(`/tickets/${encodeURIComponent(ref)}/reopen`, {
+        method: "POST", headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
+        body: JSON.stringify({ message }) });
+      if (!r.ok) { done("Ce ticket n'attend plus de réponse."); return; }
+      done("Renvoyé au back-office.");
+      bubble("user", message);
+      bubble("bot", (await r.json()).message);
+    });
+    box.replaceChildren(area, sendIt);
+    area.focus();
+  });
+  box.append(yes, no);
+  div.appendChild(box);
+}
+async function listen() {
+  // One stream per page; while it is open the seller is "online" and replies are pushed here.
+  if (events) events.abort();
+  const controller = new AbortController(); events = controller;
+  const live = document.getElementById("live");
+  try {
+    const r = await fetch("/events", { headers: { "Authorization": "Bearer " + token }, signal: controller.signal });
+    if (!r.ok) throw new Error(r.status);
+    live.textContent = "Notifications : en ligne";
+    const reader = r.body.getReader(), decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let cut;
+      while ((cut = buffer.indexOf("\n\n")) >= 0) {
+        const raw = buffer.slice(0, cut); buffer = buffer.slice(cut + 2);
+        const event = /^event: (.*)$/m.exec(raw)?.[1];
+        if (event === "ticket_reply") onReply(JSON.parse(/^data: (.*)$/m.exec(raw)[1]));
+      }
+    }
+  } catch (e) {
+    if (controller.signal.aborted) return;  // a new login replaced this stream
+  }
+  if (events !== controller) return;
+  live.textContent = "Notifications : reconnexion…";
+  setTimeout(() => { if (events === controller) listen(); }, 3000);
+}
+function onReply(data) {
+  ticketStatus[data.ref] = "RESOLVED";
+  if (data.conversation_id === conversationId) { boBubble(data.text, data.ref, true); return; }
+  // a reply to another conversation: offer to open it
+  const n = bubble("notice", `Le back-office a répondu à votre demande ${data.ref}. Ouvrir la conversation`);
+  n.addEventListener("click", async () => { log.innerHTML = ""; setConversation(data.conversation_id); await restore(document.getElementById("user").value); });
 }
 
 async function login() {
@@ -122,6 +220,9 @@ async function login() {
   conversationId = null;
   log.innerHTML = "";
   document.getElementById("who").textContent = `Connecté : ${info.login} (${info.role})`;
+  const linked = new URLSearchParams(location.search).get("conversation");  // link from the reply e-mail
+  if (linked) { sessionStorage.setItem(savedKey(user), linked); history.replaceState(null, "", "/"); }
+  listen();
   await restore(user);
 }
 

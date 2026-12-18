@@ -26,13 +26,15 @@ class Caller:
     team_id: int | None
 
 
-def issue_token(login: str, role: str, team_id: int | None, minutes: int | None = None) -> str:
+def issue_token(login: str, role: str, team_id: int | None, minutes: int | None = None,
+                email: str | None = None) -> str:
     settings = get_settings()
     now = dt.datetime.now(dt.UTC)
     payload = {
         "sub": login,
         "role": role,
         "team": team_id,
+        "email": email,  # where the assistant sends a back-office reply when the seller is offline
         "iat": now,
         "exp": now + dt.timedelta(minutes=minutes or settings.crm_token_minutes),
     }

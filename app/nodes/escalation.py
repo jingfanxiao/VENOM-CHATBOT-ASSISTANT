@@ -16,6 +16,7 @@ import uuid
 from typing import Any
 
 from langgraph.config import get_config
+from langgraph.runtime import Runtime
 from langgraph.types import interrupt
 
 from app.escalation import store as store_module
@@ -24,6 +25,7 @@ from app.escalation.redact import redact
 from app.escalation.store import NewTicket
 from app.nodes.guard import claims_transfer
 from app.policy import escalation_reason, fixed_reply
+from app.state import ChatContext
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +82,7 @@ def escalation_declined_node(state: dict[str, Any]) -> dict[str, Any]:
             "messages": [{"role": "assistant", "content": answer}]}
 
 
-def create_ticket_node(state: dict[str, Any]) -> dict[str, Any]:
+def create_ticket_node(state: dict[str, Any], runtime: Runtime[ChatContext]) -> dict[str, Any]:
     offer = state["escalation"]
     user = state.get("user") or {}
     conversation_id = get_config()["configurable"]["thread_id"]
@@ -97,6 +99,7 @@ def create_ticket_node(state: dict[str, Any]) -> dict[str, Any]:
             ai_summary=summary.summary,
             ai_attempt=offer.get("ai_attempt"),
             sources=tuple(offer.get("sources") or ()),
+            seller_email=runtime.context.seller_email if runtime.context else None,
         ))
     except Exception:  # the seller gets a clear message, the error is logged
         logger.exception("ticket creation failed (conversation %s)", conversation_id)

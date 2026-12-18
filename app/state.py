@@ -58,3 +58,4 @@ class ChatContext:
     """
 
     crm_token: str | None = None
+    seller_email: str | None = None  # saved on a ticket for offline delivery of the reply (P8)

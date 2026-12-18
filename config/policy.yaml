@@ -114,6 +114,9 @@ fixed_replies:
     de sa réponse.
   escalation_declined: >-
     D'accord, je ne transmets pas votre question. Je reste à votre disposition.
+  ticket_reopened: >-
+    C'est noté : votre demande {ref} est renvoyée au back-office avec votre précision.
+    Vous serez informé de sa réponse.
   escalation_failed: >-
     Je n'ai pas pu transmettre votre demande. Réessayez dans quelques minutes ou
     adressez-vous à votre manager.
